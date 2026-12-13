@@ -365,13 +365,14 @@ struct 訊息樣式 {
 }
 
 /// 浮動列上的色票
-const 色票: [(&str, egui::Color32); 6] = [
+const 色票: [(&str, egui::Color32); 7] = [
     ("紅", egui::Color32::from_rgb(0xff, 0x7b, 0x72)),
     ("橙", egui::Color32::from_rgb(0xff, 0xa9, 0x4d)),
     ("黃", egui::Color32::from_rgb(0xff, 0xd9, 0x3d)),
     ("綠", egui::Color32::from_rgb(0x5a, 0xd6, 0x8a)),
     ("藍", egui::Color32::from_rgb(0x5a, 0xb8, 0xff)),
     ("紫", egui::Color32::from_rgb(0xc0, 0x8c, 0xff)),
+    ("滾木", egui::Color32::from_rgb(0x8b, 0xe4, 0x69)),
 ];
 
 enum 指令 {
@@ -388,6 +389,10 @@ enum 指令 {
     刪除會話(usize),
     直接搜索(String, u32),
     清空,
+    /// 學生按下「給我提示」：累加次數並回報，實際的提示請求走一般的 對話
+    記提示,
+    /// 把目前會話匯出成 Markdown，存到工作目錄下的「紀錄」資料夾
+    匯出紀錄,
 }
 
 enum 回報 {
@@ -399,6 +404,8 @@ enum 回報 {
     勞形(bool),
     /// 同步會話清單與目前索引（名稱, 目前）
     會話清單(Vec<String>, usize),
+    /// 目前會話的提示使用次數
+    提示次數(usize),
 }
 
 fn 推送(送: &Sender<回報>, 上下文: &egui::Context, 訊息: 回報) {
@@ -472,11 +479,13 @@ struct 會話 {
     名稱: String,
     訊息: Vec<Message<'static>>,
     談資: String,
+    /// 學生按過幾次「給我提示」。老師可據此判斷卡關程度，也是匯出紀錄的重點欄位。
+    提示次數: usize,
 }
 
 impl 會話 {
     fn 新(名稱: impl Into<String>) -> Self {
-        Self { 名稱: 名稱.into(), 訊息: Vec::new(), 談資: String::new() }
+        Self { 名稱: 名稱.into(), 訊息: Vec::new(), 談資: String::new(), 提示次數: 0 }
     }
 }
 
@@ -507,6 +516,9 @@ struct 會話存檔 {
     訊息: Vec<訊息存檔>,
     談資: String,
     目前: bool,
+    /// 舊的 sessions.json 沒有這個欄位，補預設值才讀得進來
+    #[serde(default)]
+    提示次數: usize,
 }
 
 fn 存會話(會話集: &[會話], 目前: usize) {
@@ -524,6 +536,7 @@ fn 存會話(會話集: &[會話], 目前: usize) {
             }).collect(),
             談資: s.談資.clone(),
             目前: i == 目前,
+            提示次數: s.提示次數,
         })
         .collect();
     if let Ok(文字) = serde_json::to_string_pretty(&資料) {
@@ -554,6 +567,7 @@ fn 讀會話() -> Option<(Vec<會話>, usize)> {
                     .map(|m| Message::由存檔(m.role, m.content, m.tool_calls, m.tool_call_id))
                     .collect(),
                 談資: d.談資,
+                提示次數: d.提示次數,
             }
         })
         .collect();
@@ -568,16 +582,77 @@ fn 同步會話清單(回報送: &Sender<回報>, ctx: &egui::Context, 會話集
     ));
 }
 
-fn 組裝系統提示詞(系統提示詞: &str, 談資: &str) -> String {
-    let 談資 = 談資.trim();
-    if 談資.is_empty() {
-        return 系統提示詞.to_string();
+/// 把會話導成 Markdown。
+///
+/// 老師要看的不是「答案對不對」，是「過程長什麼樣」——
+/// 問了幾次、用了幾次提示、有沒有一次貼上整份程式碼。
+fn 匯出會話(會話: &會話) -> String {
+    let mut 出 = String::new();
+    出.push_str(&format!("# 會話紀錄：{}\n\n", 會話.名稱));
+    出.push_str(&format!("- 匯出日期：{}\n", adapter::日期字串()));
+    出.push_str(&format!("- 匯出時間：{}\n", adapter::時間字串()));
+    出.push_str(&format!("- 提示使用次數：{}\n", 會話.提示次數));
+    出.push_str(&format!("- 訊息則數：{}\n\n---\n\n", 會話.訊息.len()));
+    for (序, 訊息) in 會話.訊息.iter().enumerate() {
+        let (角色, 內容, 工具, _) = 訊息.拆存檔();
+        let 標題 = match 角色.as_str() {
+            "user" => "使用者",
+            "assistant" => "助手",
+            "tool" => "工具結果",
+            "system" => "系統",
+            其他 => 其他,
+        };
+        出.push_str(&format!("## {}. {}\n\n", 序 + 1, 標題));
+        if let Some(文字) = 內容.as_deref().filter(|t| !t.trim().is_empty()) {
+            出.push_str(文字);
+            出.push_str("\n\n");
+        }
+        if let Some(呼叫) = 工具 {
+            let 名稱: Vec<&str> = 呼叫
+                .as_array()
+                .map(|組| {
+                    組.iter()
+                        .filter_map(|c| c.pointer("/function/name").and_then(|v| v.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !名稱.is_empty() {
+                出.push_str(&format!("> 工具呼叫：{}\n\n", 名稱.join("、")));
+            }
+        }
     }
-    let 記憶 = format!("<shared_memory>\n{}\n</shared_memory>", 談資);
-    if 系統提示詞.trim().is_empty() {
-        記憶
+    出
+}
+
+fn 組裝系統提示詞(系統提示詞: &str, 談資: &str, 提示次數: usize) -> String {
+    let 談資 = 談資.trim();
+    let mut 出 = 系統提示詞.trim_end().to_string();
+    if !談資.is_empty() {
+        let 記憶 = format!("<shared_memory>\n{}\n</shared_memory>", 談資);
+        出 = if 出.is_empty() { 記憶 } else { format!("{}\n\n{}", 出, 記憶) };
+    }
+    if 提示次數 > 0 {
+        出.push_str(&提示進度(提示次數));
+    }
+    出
+}
+
+/// 提示進度：讓模型知道學生已經用了幾次提示，決定要不要鬆手。
+///
+/// 三次是分水嶺——前兩次仍要引導，第三次之後允許給完整解法，
+/// 但必須留下「【已提供完整解法】」的標記，老師才看得出這題是誰解的。
+fn 提示進度(次數: usize) -> String {
+    if 次數 >= 3 {
+        format!(
+            "\n\n【提示進度】學生已經用了 {} 次提示，明顯卡住。這次可以給出完整解法，\
+             但必須在結尾單獨一行標註「【已提供完整解法】」，讓老師看得出來。",
+            次數
+        )
     } else {
-        format!("{}\n\n{}", 系統提示詞.trim_end(), 記憶)
+        format!(
+            "\n\n【提示進度】學生已經用了 {} 次提示。仍以引導為主，不要直接給完整解法。",
+            次數
+        )
     }
 }
 
@@ -671,7 +746,7 @@ async fn 處理指令(
             推送(回報送, ctx, 回報::勞形(true));
             let 會話 = &mut 會話集[*目前];
             let 上下文 = &mut 會話.訊息;
-            let 完整系統提示詞 = 組裝系統提示詞(系統提示詞, &會話.談資);
+            let 完整系統提示詞 = 組裝系統提示詞(系統提示詞, &會話.談資, 會話.提示次數);
             if 圖片.is_empty() {
                 上下文.push(Message::起會("user", 文字));
             } else {
@@ -939,11 +1014,45 @@ async fn 處理指令(
         指令::清空 => {
             let 筆數 = 會話集[*目前].訊息.len();
             會話集[*目前].訊息.clear();
+            會話集[*目前].提示次數 = 0;
+            推送(回報送, ctx, 回報::提示次數(0));
             推送(
                 回報送,
                 ctx,
                 回報::一行(format!("[系統] 已清空 {} 則對話紀錄", 筆數)),
             );
+        }
+        指令::記提示 => {
+            let 會話 = &mut 會話集[*目前];
+            會話.提示次數 += 1;
+            let 次數 = 會話.提示次數;
+            推送(回報送, ctx, 回報::提示次數(次數));
+            推送(
+                回報送,
+                ctx,
+                回報::一行(format!("[系統] 這是第 {} 次提示", 次數)),
+            );
+            存會話(會話集, *目前);
+        }
+        指令::匯出紀錄 => {
+            let 會話 = &會話集[*目前];
+            let 內容 = 匯出會話(會話);
+            // 寫進使用者指定的工作目錄，而不是 exe 旁邊——學生要找得到、老師也收得到
+            let 目錄 = std::path::Path::new(&adapter::證據路徑現值()).join("紀錄");
+            let 檔名 = 目錄.join(format!(
+                "{}-{}.md",
+                adapter::日期字串(),
+                adapter::時間字串().replace(':', "")
+            ));
+            let 結果 = std::fs::create_dir_all(&目錄).and_then(|_| std::fs::write(&檔名, &內容));
+            match 結果 {
+                Ok(_) => 推送(
+                    回報送,
+                    ctx,
+                    回報::一行(format!("[系統] 紀錄已匯出：{}", 檔名.display())),
+                ),
+                Err(e) => 推送(回報送, ctx, 回報::一行(format!("[錯誤] 匯出失敗：{}", e))),
+            }
         }
     }
 }
@@ -980,6 +1089,8 @@ pub struct GuiApp {
     選定供應商: String,
     選定工具: 工具策略,
     選定教學: 教學模式,
+    /// 目前會話用掉的提示次數（由背景工作執行緒回報）
+    提示次數: usize,
     模型輸入: String,
 
     系統提示詞: String,
@@ -1047,6 +1158,7 @@ impl GuiApp {
             選定供應商: adapter::設定值("", "generic_provider", "GENERIC_PROVIDER", ""),
             選定工具: 工具策略::自動,
             選定教學: adapter::教學模式現值(),
+            提示次數: 0,
             模型輸入: String::new(),
             系統提示詞: String::new(),
             顯示系統提示詞: false,
@@ -1160,6 +1272,7 @@ impl GuiApp {
                     self.會話清單 = 清單;
                     self.目前會話 = 目前;
                 }
+                回報::提示次數(次數) => self.提示次數 = 次數,
             }
         }
     }
@@ -1401,6 +1514,41 @@ impl eframe::App for GuiApp {
                     self.顯示目錄窗 = true;
                 }
 
+                ui.separator();
+                // 只在引導模式下出現：答案模式沒有「提示」可言
+                if self.選定教學 != 教學模式::答案 {
+                    let 可提示 = !self.忙碌;
+                    let 鈕 = ui.add_enabled(可提示, egui::Button::new("給我提示"));
+                    if 鈕
+                        .on_hover_text(format!(
+                            "已用 {} 次。第三次之後模型可以給完整解法，但會標記「已提供完整解法」",
+                            self.提示次數
+                        ))
+                        .clicked()
+                    {
+                        let _ = self.指令送.send(指令::記提示);
+                        self.聊天記錄.push("爾曰：我卡住了，給我一個提示".to_string());
+                        self.忙碌 = true;
+                        let _ = self.指令送.send(指令::對話(
+                            "我卡住了，給我一個提示。請依教學模式給我方向，不要直接給完整程式碼。".to_string(),
+                            Vec::new(),
+                        ));
+                    }
+                    if self.提示次數 > 0 {
+                        ui.label(
+                            egui::RichText::new(format!("提示 {}", self.提示次數))
+                                .small()
+                                .weak(),
+                        );
+                    }
+                }
+                if ui
+                    .button("匯出紀錄")
+                    .on_hover_text("把這場對話導成 Markdown，存到工作目錄的「紀錄」資料夾")
+                    .clicked()
+                {
+                    let _ = self.指令送.send(指令::匯出紀錄);
+                }
                 ui.separator();
                 if ui.button("網頁搜索").clicked() {
                     self.顯示搜索窗 = !self.顯示搜索窗;
@@ -2119,8 +2267,40 @@ mod 測試 {
     use super::*;
 
     #[test]
+    fn 提示次數會寫進系統提示詞() {
+        // 前兩次仍要引導
+        let 兩次 = 組裝系統提示詞("你是助教", "", 2);
+        assert!(兩次.contains("用了 2 次提示"));
+        assert!(兩次.contains("仍以引導為主"));
+        assert!(!兩次.contains("已提供完整解法"));
+
+        // 第三次是分水嶺：可以給完整解法，但必須留下標記
+        let 三次 = 組裝系統提示詞("你是助教", "", 3);
+        assert!(三次.contains("用了 3 次提示"));
+        assert!(三次.contains("【已提供完整解法】"));
+
+        // 沒用過提示就不該有這段，否則答案模式會被污染
+        assert!(!組裝系統提示詞("你是助教", "", 0).contains("提示進度"));
+    }
+
+    #[test]
+    fn 匯出紀錄包含提示次數與訊息() {
+        let mut 會話 = 會話::新("測試會話");
+        會話.提示次數 = 2;
+        會話.訊息.push(Message::起會("user", "怎麼寫迴圈"));
+        會話.訊息.push(Message::起會("assistant", "先想想邊界條件"));
+        let 出 = 匯出會話(&會話);
+        assert!(出.contains("# 會話紀錄：測試會話"));
+        assert!(出.contains("提示使用次數：2"));
+        assert!(出.contains("## 1. 使用者"));
+        assert!(出.contains("怎麼寫迴圈"));
+        assert!(出.contains("## 2. 助手"));
+        assert!(出.contains("先想想邊界條件"));
+    }
+
+    #[test]
     fn 談資以shared_memory標籤注入() {
-        let 結果 = 組裝系統提示詞("你是助手", "使用者偏好 Rust");
+        let 結果 = 組裝系統提示詞("你是助手", "使用者偏好 Rust", 0);
         assert!(結果.contains("<shared_memory>"));
         assert!(結果.contains("</shared_memory>"));
         assert!(結果.contains("使用者偏好 Rust"));
@@ -2129,8 +2309,8 @@ mod 測試 {
 
     #[test]
     fn 空談資不注入標籤() {
-        assert_eq!(組裝系統提示詞("你是助手", "   "), "你是助手");
-        assert_eq!(組裝系統提示詞("", ""), "");
+        assert_eq!(組裝系統提示詞("你是助手", "   ", 0), "你是助手");
+        assert_eq!(組裝系統提示詞("", "", 0), "");
     }
 
     #[test]
@@ -2145,7 +2325,7 @@ mod 測試 {
 
     #[test]
     fn 無系統提示詞時僅有談資() {
-        let 結果 = 組裝系統提示詞("", "背景脈絡");
+        let 結果 = 組裝系統提示詞("", "背景脈絡", 0);
         assert!(結果.starts_with("<shared_memory>"));
         assert!(!結果.contains("\n\n<shared_memory>"));
     }

@@ -769,6 +769,22 @@ pub fn 日期提醒() -> String {
     )
 }
 
+/// 只有日期（`2026-12-13`）。匯出檔名與紀錄抬頭用。
+pub fn 日期字串() -> String {
+    日期提醒().split(',').next().unwrap_or("").to_string()
+}
+
+/// 本地時間 `HH:MM`。用與 日期提醒 相同的時間來源，避免兩邊對不上。
+pub fn 時間字串() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let 秒 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let 本地 = 秒 + 8 * 3600;
+    format!("{:02}:{:02}", (本地 / 3600).rem_euclid(24), (本地 / 60).rem_euclid(60))
+}
+
 /// Howard Hinnant 的 civil_from_days 演算法：從 Unix days 轉成 (年, 月, 日)
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;

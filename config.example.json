@@ -27,7 +27,7 @@
     "tools": "on"
   },
   "evidence_path": "C:/智能體工作專區/很善",
-  "generic_provider": "ling_local",
+  "generic_provider": "openrouter",
   "persist_sessions": true,
   "providers": {
     "groq": {
