@@ -1,5 +1,6 @@
 mod adapter;
 mod gui;
+mod mcp;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -219,6 +220,81 @@ fn 工具痕跡數(上下文: &[Message<'static>]) -> usize {
         .count()
 }
 
+// ================= 上下文裁剪 =================
+
+/// 估算一則訊息大約佔多少「字元」。
+///
+/// 為什麼用字元數而不是精確 tokenizer：
+///   * 客戶端不該綁定某個模型的 tokenizer（換後端就失效）
+///   * 中文字元 ≈ 1 token、英文字元 ≈ 0.25 token，用「字元數」當上界最保守
+///   * 我們只需要「不要超太多」，不需要精確到個位數
+fn 訊息字元數(m: &Message<'_>) -> usize {
+    let mut 總量 = m.content.as_deref().map(|c| c.chars().count()).unwrap_or(0);
+    if let Some(工具集) = &m.tool_calls {
+        for t in 工具集 {
+            總量 += t.function.name.chars().count() + t.function.arguments.chars().count() + 20;
+        }
+    }
+    總量 + 16 // role、tool_call_id 等固定開銷
+}
+
+/// 上下文裁剪：超過預算就從最舊的「整輪對話」開始丟。
+///
+/// ## 為什麼丟整輪，而不是單則訊息
+/// `assistant` 的 `tool_calls` 和它對應的 `tool` 回覆**必須成對出現**，
+/// 拆散會讓後端直接回 400。以「user 訊息」為邊界丟整輪最安全。
+///
+/// ## 保留規則
+///   * 第 0 則若是 system，永遠保留
+///   * 最後一輪（最新的 user 及其後續）永遠保留 —— 那是使用者當下問的問題
+///   * 其餘從最舊的輪次開始丟，直到總量進入預算
+///
+/// 回傳實際丟掉的輪數（0 代表沒有裁剪）。
+pub(crate) fn 裁剪訊息(訊息: &mut Vec<Message<'_>>, 預算字元: usize) -> usize {
+    let mut 丟棄輪數 = 0;
+    loop {
+        let 總量: usize = 訊息.iter().map(訊息字元數).sum();
+        if 總量 <= 預算字元 {
+            break;
+        }
+
+        // 第 0 則若是 system 就從第 1 則開始找
+        let 起點 = if 訊息
+            .first()
+            .map(|m| m.role.as_ref() == "system")
+            .unwrap_or(false)
+        {
+            1
+        } else {
+            0
+        };
+
+        // 找出「第一輪的 user」與「第二輪的 user」
+        let mut 首輪 = None;
+        for i in 起點..訊息.len() {
+            if 訊息[i].role == "user" {
+                首輪 = Some(i);
+                break;
+            }
+        }
+        let Some(首) = 首輪 else { break };
+
+        let mut 次輪 = None;
+        for i in (首 + 1)..訊息.len() {
+            if 訊息[i].role == "user" {
+                次輪 = Some(i);
+                break;
+            }
+        }
+        // 只剩最後一輪 → 不能再丟了（那是使用者當下的問題）
+        let Some(次) = 次輪 else { break };
+
+        訊息.drain(首..次);
+        丟棄輪數 += 1;
+    }
+    丟棄輪數
+}
+
 // ================= 進入點 =================
 
 fn main() -> 結局<()> {
@@ -256,6 +332,19 @@ async fn 命令列模式() -> 結局<()> {
     // auto 模式會向後端查一次模型能力（Ollama 用 /api/show）
     adapter::預備工具能力(&用戶, &mut *適配器).await;
 
+    // 啟動 MCP 伺服器（config.json 的 mcp_servers）
+    let mcp設定 = adapter::mcp設定();
+    if mcp設定.is_object() {
+        let 數量 = crate::mcp::啟動全部(&mcp設定).await;
+        println!(
+            "[MCP] 已啟動 {} 個伺服器，提供 {} 個工具",
+            數量,
+            crate::mcp::工具清單().len()
+        );
+    } else {
+        crate::mcp::啟動全部(&serde_json::Value::Null).await;
+    }
+
     println!("=== 馭笈 · 多後端統一適配器 · 零拷貝沙箱代理 ===");
     印出後端資訊(&*適配器);
     println!("(輸入 '跑路' 或 '滾木' 離開程式)");
@@ -280,6 +369,24 @@ async fn 命令列模式() -> 結局<()> {
         if 提示詞 == "供應商" {
             let 清單 = adapter::通用供應商清單();
             println!("可用供應商：{}", if 清單.is_empty() { "（config.json 尚無 providers）".to_string() } else { 清單.join(" | ") });
+            continue;
+        }
+        if 提示詞 == "教學" {
+            let 現值 = adapter::教學模式現值();
+            println!("教學模式：{}（可用：{}）", 現值.名稱(), adapter::教學模式::選單());
+            continue;
+        }
+        if let Some(名) = 提示詞.strip_prefix("教學 ") {
+            match adapter::教學模式::解析(名) {
+                Some(模式) => {
+                    adapter::設值("", "teaching_mode", 模式.鍵());
+                    println!("教學模式已切換為：{}", 模式.名稱());
+                    if !模式.提示詞().is_empty() {
+                        println!("（模型會以引導方式回應，不直接給程式碼）");
+                    }
+                }
+                None => eprintln!("未知教學模式 '{}'；可用：{}", 名.trim(), adapter::教學模式::選單()),
+            }
             continue;
         }
         if let Some(名) = 提示詞.strip_prefix("供應商 ") {
@@ -382,6 +489,29 @@ async fn 命令列模式() -> 結局<()> {
             }
             continue;
         }
+        // ── MCP 除錯指令 ────────────────────────────────────────────
+        // `mcp`                    列出目前可用的 MCP 工具
+        // `mcp 呼叫 <名稱> <json>`  直接呼叫某個 MCP 工具（不經過模型）
+        if 提示詞 == "mcp" {
+            let 清單 = crate::mcp::工具清單();
+            println!("[MCP] 目前可用 {} 個工具", 清單.len());
+            for 工具 in &清單 {
+                if let Some(名) = 工具.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()) {
+                    println!("  {}", 名);
+                }
+            }
+            continue;
+        }
+        if let Some(剩餘) = 提示詞.strip_prefix("mcp 呼叫 ") {
+            let (名, 參數字串) = 剩餘.split_once(' ').unwrap_or((剩餘, "{}"));
+            let 參數 = serde_json::from_str(參數字串).unwrap_or(serde_json::json!({}));
+            match crate::mcp::執行(名, 參數).await {
+                Ok(輸出) => println!("[MCP 回傳]\n{}", 輸出.trim()),
+                Err(e) => println!("[MCP 錯誤] {}", e),
+            }
+            continue;
+        }
+
         if 提示詞 == "工具 重探" {
             adapter::重探工具能力(&用戶, &mut *適配器).await;
             println!("[系統] 工具請求: {}", 適配器.工具設定().狀態());
@@ -419,6 +549,19 @@ async fn 命令列模式() -> 結局<()> {
             // 模型識別字由適配器決定；tools 一律先給，是否真的送出由傳輸層依工具策略把關
             const 最大工具步數: usize = 6;
             for 第幾步 in 0..=最大工具步數 {
+                // 送出前先裁剪：每輪工具結果都往上下文塞東西，不裁遲早會爆窗
+                let 預算: usize =
+                    adapter::設定值("", "context_budget_chars", "CONTEXT_BUDGET_CHARS", "24000")
+                        .parse()
+                        .unwrap_or(24_000);
+                let 丟棄 = 裁剪訊息(&mut 上下文, 預算);
+                if 丟棄 > 0 {
+                    println!(
+                        "[上下文] 已丟棄最舊的 {} 輪對話（超出預算 {} 字元）",
+                        丟棄, 預算
+                    );
+                }
+
                 let 請求資訊 = 對話請求 {
                     model: Cow::Borrowed(適配器.模型()),
                     messages: &上下文,

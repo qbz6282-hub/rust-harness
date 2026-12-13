@@ -152,7 +152,7 @@ fn 目前記憶體MB() -> String {
     }
 }
 
-use crate::adapter::{self, 後端種類, 後端適配器, 工具策略};
+use crate::adapter::{self, 後端種類, 後端適配器, 工具策略, 教學模式};
 use crate::{結局, 對話請求, 對話響應, Message, 讀取後端種類};
 
 const 最大工具步數: usize = 5;
@@ -612,6 +612,20 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
             // 啟動時的能力探測也是異步，但在這裡用 block_on 完全沒問題，因為這條執行緒本來就專門負責等待，不是畫圖的主執行緒。
             rt.block_on(adapter::預備工具能力(&用戶, &mut *適配器));
 
+            // 啟動 MCP 伺服器（config.json 的 mcp_servers）。沒設定就瞬間略過。
+            let mcp設定 = adapter::mcp設定();
+            if mcp設定.is_object() {
+                let 數量 = rt.block_on(crate::mcp::啟動全部(&mcp設定));
+                let 工具數 = crate::mcp::工具清單().len();
+                推送(&回報送, &上下文, 回報::一行(format!(
+                    "[MCP] 已啟動 {} 個伺服器，提供 {} 個工具",
+                    數量, 工具數
+                )));
+            } else {
+                // 即使沒設定也要初始化空的工具表，避免 工具清單() 回傳前 panic
+                rt.block_on(crate::mcp::啟動全部(&serde_json::Value::Null));
+            }
+
             推送(&回報送, &上下文, 回報::狀態(狀態文字(&*適配器)));
             推送(&回報送, &上下文, 回報::一行("[系統] 背景工作執行緒已就緒".into()));
             if 已恢復 {
@@ -673,13 +687,29 @@ async fn 處理指令(
 
             for 第幾步 in 0..=最大工具步數 {
                 // 每次迴圈都重新從最新「上下文」組裝請求，模型才看得到上一步的工具結果
-                let 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
+                let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
                     上下文.clone()
                 } else {
                     let mut 暫時 = vec![Message::起會("system", 完整系統提示詞.as_str())];
                     暫時.extend(上下文.iter().cloned());
                     暫時
                 };
+                // 送出前裁剪：超過預算就丟最舊的整輪對話，避免上下文爆窗
+                let 預算: usize =
+                    adapter::設定值("", "context_budget_chars", "CONTEXT_BUDGET_CHARS", "24000")
+                        .parse()
+                        .unwrap_or(24_000);
+                let 丟棄 = crate::裁剪訊息(&mut 請求訊息, 預算);
+                if 丟棄 > 0 {
+                    推送(
+                        &回報送,
+                        ctx,
+                        回報::一行(format!(
+                            "[上下文] 已丟棄最舊的 {} 輪對話（超出預算 {} 字元）",
+                            丟棄, 預算
+                        )),
+                    );
+                }
                 let 請求資訊 = 對話請求 {
                     model: Cow::Borrowed(適配器.模型()),
                     messages: &請求訊息,
@@ -949,6 +979,7 @@ pub struct GuiApp {
     選定後端: 後端種類,
     選定供應商: String,
     選定工具: 工具策略,
+    選定教學: 教學模式,
     模型輸入: String,
 
     系統提示詞: String,
@@ -1015,6 +1046,7 @@ impl GuiApp {
             選定後端: 讀取後端種類(),
             選定供應商: adapter::設定值("", "generic_provider", "GENERIC_PROVIDER", ""),
             選定工具: 工具策略::自動,
+            選定教學: adapter::教學模式現值(),
             模型輸入: String::new(),
             系統提示詞: String::new(),
             顯示系統提示詞: false,
@@ -1305,6 +1337,22 @@ impl eframe::App for GuiApp {
                     });
                 if self.選定工具 != 原工具 && !self.忙碌 {
                     let _ = self.指令送.send(指令::設工具(self.選定工具));
+                }
+
+                ui.separator();
+                // 教學模式只影響系統提示詞，不必重送指令，寫進 config 下次請求就生效
+                ui.label("教學");
+                let 原教學 = self.選定教學;
+                egui::ComboBox::from_id_salt("教學選單")
+                    .selected_text(self.選定教學.名稱())
+                    .width(64.0)
+                    .show_ui(ui, |ui| {
+                        for 模式 in [教學模式::答案, 教學模式::提示, 教學模式::講解] {
+                            ui.selectable_value(&mut self.選定教學, 模式, 模式.名稱());
+                        }
+                    });
+                if self.選定教學 != 原教學 {
+                    adapter::設值("", "teaching_mode", self.選定教學.鍵());
                 }
 
                 ui.separator();

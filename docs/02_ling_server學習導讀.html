@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ling 3.0 tiny 推理引擎 · 学习导读</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1c1f23;
+    --muted: #5f6672;
+    --border: #e4e6ea;
+    --card: #f8f9fb;
+    --code-bg: #f3f4f7;
+    --accent: #2f6feb;
+    --accent-soft: #eaf1fe;
+    --green: #1a7f37;
+    --green-soft: #e9f6ed;
+    --amber: #8a5a00;
+    --amber-soft: #fdf4e3;
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --fg: #e4e6ea;
+      --muted: #98a0ac;
+      --border: #2a2e36;
+      --card: #161920;
+      --code-bg: #1a1e26;
+      --accent: #6ea8ff;
+      --accent-soft: #1a2436;
+      --green: #4ac26b;
+      --green-soft: #14251a;
+      --amber: #e0b054;
+      --amber-soft: #2a2113;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    gap: 48px;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 48px 32px 120px;
+  }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; gap: 0; padding: 24px 20px 80px; }
+    nav.toc { display: none; }
+  }
+  nav.toc {
+    position: sticky;
+    top: 48px;
+    align-self: start;
+    font-size: 13px;
+    line-height: 2;
+  }
+  nav.toc .toc-title {
+    font-size: 11px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  nav.toc a {
+    display: block;
+    color: var(--muted);
+    text-decoration: none;
+    padding: 2px 0 2px 10px;
+    border-left: 2px solid var(--border);
+  }
+  nav.toc a:hover { color: var(--accent); border-left-color: var(--accent); }
+
+  header.hero { margin-bottom: 56px; }
+  header.hero .kicker {
+    font-size: 12px;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 12px;
+  }
+  header.hero h1 {
+    font-size: 32px;
+    line-height: 1.3;
+    font-weight: 600;
+    margin: 0 0 14px;
+    letter-spacing: -.01em;
+  }
+  header.hero p.lede {
+    font-size: 16px;
+    color: var(--muted);
+    margin: 0;
+    max-width: 620px;
+  }
+
+  section { margin-bottom: 64px; scroll-margin-top: 32px; }
+  h2 {
+    font-size: 22px;
+    font-weight: 600;
+    margin: 0 0 8px;
+    letter-spacing: -.01em;
+  }
+  h2 .num {
+    display: inline-block;
+    min-width: 28px;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  h3 {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 32px 0 8px;
+  }
+  h4 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 20px 0 6px;
+    color: var(--muted);
+  }
+  p { margin: 0 0 14px; }
+  .section-intro { color: var(--muted); margin-bottom: 24px; max-width: 660px; }
+  strong { font-weight: 600; }
+  code {
+    font-family: "SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    font-size: .88em;
+    background: var(--code-bg);
+    padding: 2px 5px;
+    border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    overflow-x: auto;
+    font-family: "SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.7;
+    margin: 0 0 18px;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  pre .c { color: var(--muted); }
+  pre .k { color: var(--accent); }
+  pre .s { color: var(--green); }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 22px;
+    margin: 0 0 18px;
+  }
+  .card h4 { margin-top: 0; color: var(--fg); font-size: 15px; }
+  .card p:last-child { margin-bottom: 0; }
+
+  .callout {
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    border-radius: 0 8px 8px 0;
+    padding: 14px 18px;
+    margin: 0 0 18px;
+    font-size: 14px;
+  }
+  .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+  .callout.ok { border-left-color: var(--green); background: var(--green-soft); }
+  .callout p:last-child { margin-bottom: 0; }
+  .callout .label {
+    display: block;
+    font-size: 11px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    margin: 0 0 18px;
+  }
+  th, td {
+    text-align: left;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    font-weight: 600;
+    font-size: 12px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  td.mono, th.mono { font-family: "SF Mono", Consolas, monospace; font-size: 12.5px; }
+
+  .flow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 20px;
+  }
+  .flow .step {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  .flow .step b { display: block; font-weight: 600; font-size: 13px; }
+  .flow .step span { color: var(--muted); font-size: 11.5px; }
+  .flow .arrow { color: var(--muted); font-size: 14px; }
+
+  .layer-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    background: var(--card);
+    margin-bottom: 20px;
+  }
+  .layer-box .lbl {
+    font-size: 11px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  .layer-box .inner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .layer-box .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .layer-box .tag {
+    font-family: "SF Mono", Consolas, monospace;
+    font-size: 11.5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 3px 8px;
+    white-space: nowrap;
+  }
+  .layer-box .skip {
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .diff { font-size: 12px; letter-spacing: .02em; }
+  .diff.easy { color: var(--green); }
+  .diff.mid { color: var(--amber); }
+  .diff.hard { color: var(--accent); }
+
+  ul, ol { margin: 0 0 16px; padding-left: 22px; }
+  li { margin-bottom: 6px; }
+  li > ul, li > ol { margin-top: 6px; margin-bottom: 0; }
+
+  footer {
+    border-top: 1px solid var(--border);
+    padding-top: 24px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav class="toc">
+  <div class="toc-title">目录</div>
+  <a href="#howto">0 · 怎么用这份文档</a>
+  <a href="#journey">1 · 全景：一个 token 的旅程</a>
+  <a href="#concepts">2 · 五个必须先懂的概念</a>
+  <a href="#files">3 · 逐文件导读</a>
+  <a href="#moe">4 · 深入：128 选 8 的路由</a>
+  <a href="#attn">5 · 深入：KDA 与 MLA</a>
+  <a href="#trace">6 · 追踪一次完整推理</a>
+  <a href="#labs">7 · 五个动手实验</a>
+  <a href="#glossary">8 · 名词对照表</a>
+  <a href="#next">9 · 接下来读什么</a>
+</nav>
+
+<main>
+
+<header class="hero">
+  <div class="kicker">学习导读</div>
+  <h1>Ling 3.0 tiny 推理引擎<br>从零读懂这 2176 行 Rust</h1>
+  <p class="lede">
+    这份文档不是 API 说明书，而是一条阅读路线。你会知道每个文件在干什么、哪些概念必须先懂、
+    以及怎么用实验验证你的理解 —— 不需要先会微积分或线性代数。
+  </p>
+</header>
+
+<section id="howto">
+  <h2><span class="num">0</span>怎么用这份文档</h2>
+  <p class="section-intro">先说结论：不要从第一行读到最后一行。</p>
+
+  <p>代码已经有完整的注释（每个结构、每个字段、每个函数都写了），所以这份文档的任务是「<strong>给你顺序</strong>」。</p>
+
+  <div class="card">
+    <h4>建议的三个阶段</h4>
+    <ol>
+      <li><strong>先看全景（第 1 节）</strong> —— 知道数据从哪里进去、从哪里出来。10 分钟。</li>
+      <li><strong>补概念（第 2 节）</strong> —— 五个概念没懂，读代码会处处卡住。1 小时。</li>
+      <li><strong>挑简单的文件开始读（第 3 节）</strong> —— 从 69 行的 <code>quant.rs</code> 开始，不是从 <code>attention.rs</code>。</li>
+    </ol>
+  </div>
+
+  <div class="callout">
+    <span class="label">一个心理准备</span>
+    <p>第一次读一定会有很多地方「看得懂每个字，但不知道为什么」。这很正常 —— 连做这行的人读新架构也是这样。先接受「<strong>先懂形状，再懂数学</strong>」，不要停下来查每个公式。</p>
+  </div>
+</section>
+
+<section id="journey">
+  <h2><span class="num">1</span>全景：一个 token 的旅程</h2>
+  <p class="section-intro">你输入一句话，模型吐出一个字。这中间发生了什么？</p>
+
+  <div class="flow">
+    <div class="step"><b>文字</b><span>「什么是机器学习」</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>分词</b><span>变成 8 个 token id</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>词嵌入</b><span>每个 id 变成 1536 个数字</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>24 层</b><span>反复加工</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>输出头</b><span>算出 157184 个分数</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>下一个字</b><span>取分数最高的</span></div>
+  </div>
+
+  <p>关键在第 4 步和第 6 步。<strong>模型一次只预测「下一个 token」</strong>，然后把预测到的 token 接回去，再预测下一个 —— 这就是「自回归生成」。你看到的整段回答，是这样一个字一个字滚出来的。</p>
+
+  <h3>那「24 层」里面长什么样？</h3>
+  <p>每一层都是同一个套路：<strong>先归一化、再算注意力、加回原值；再归一化、再算前馈、加回原值。</strong></p>
+
+  <div class="layer-box">
+    <div class="lbl">一个解码层（DecoderLayer）的内部</div>
+    <div class="inner">
+      <div class="row"><span class="tag">输入 x</span><span class="skip">形状 [1, 序列长度, 1536]</span></div>
+      <div class="row"><span class="tag">RMSNorm</span><span class="skip">把数字缩到合理范围</span></div>
+      <div class="row"><span class="tag">注意力</span><span class="skip">让每个字去「看」前面的字（KDA 或 MLA）</span></div>
+      <div class="row"><span class="tag">+ x</span><span class="skip">残差：把原本的 x 加回来</span></div>
+      <div class="row"><span class="tag">RMSNorm</span><span class="skip">再归一化一次</span></div>
+      <div class="row"><span class="tag">前馈网络</span><span class="skip">逐字独立加工（稠密 MLP 或 MoE）</span></div>
+      <div class="row"><span class="tag">+ 残差</span><span class="skip">再相加，输出给下一层</span></div>
+    </div>
+  </div>
+
+  <p>24 层里面<strong>不是每层都一样</strong>，这是这个模型的特点：</p>
+
+  <table>
+    <thead>
+      <tr><th>层的编号</th><th>注意力用哪种</th><th>前馈用哪种</th></tr>
+    </thead>
+    <tbody>
+      <tr><td class="mono">0</td><td>KDA（线性注意力）</td><td>稠密 MLP（4608 中间维度）</td></tr>
+      <tr><td class="mono">1, 2</td><td>KDA</td><td>MoE（128 专家选 8）</td></tr>
+      <tr><td class="mono">3</td><td><strong>MLA</strong>（潜在空间注意力）</td><td>MoE</td></tr>
+      <tr><td class="mono">4, 5, 6</td><td>KDA</td><td>MoE</td></tr>
+      <tr><td class="mono">7</td><td><strong>MLA</strong></td><td>MoE</td></tr>
+      <tr><td class="mono">…</td><td>每 4 层循环一次</td><td>…</td></tr>
+      <tr><td class="mono">23</td><td><strong>MLA</strong></td><td>MoE</td></tr>
+    </tbody>
+  </table>
+
+  <p>总计：<strong>18 层 KDA + 6 层 MLA</strong>，<strong>1 层稠密 + 23 层 MoE</strong>。这个「3:1 混合」就是它省显存又保留长文本能力的关键。</p>
+</section>
+
+<section id="concepts">
+  <h2><span class="num">2</span>五个必须先懂的概念</h2>
+  <p class="section-intro">这五个没懂，读代码会处处卡住。每一个我都用最直白的方式讲。</p>
+
+  <h3>2.1 形状（shape）—— 最重要的概念</h3>
+  <p>整份代码 90% 的工作，是在<strong>改变张量的形状</strong>。看到 <code>[1, 8, 1536]</code> 要能立刻翻译成人话：</p>
+
+  <table>
+    <thead>
+      <tr><th>数字</th><th>代表什么</th><th>白话</th></tr>
+    </thead>
+    <tbody>
+      <tr><td class="mono">1</td><td>batch（批大小）</td><td>同时处理几句话。这里是 1 句</td></tr>
+      <tr><td class="mono">8</td><td>seq_len（序列长度）</td><td>这句话有 8 个 token</td></tr>
+      <tr><td class="mono">1536</td><td>hidden_size（特征维度）</td><td>每个 token 用 1536 个数字来描述</td></tr>
+    </tbody>
+  </table>
+
+  <p>所以 <code>[1, 8, 1536]</code> 就是「1 句话 × 8 个字 × 每个字 1536 个数字」= 12288 个浮点数。就这样，没有更玄的东西。</p>
+
+  <div class="callout">
+    <span class="label">读代码的技巧</span>
+    <p>看到 <code>reshape</code>、<code>transpose</code>、<code>narrow</code>、<code>squeeze</code>、<code>unsqueeze</code> 这些函数，就在心里问一句：<strong>「形状从什么变成什么？」</strong> 注释里我都标了前后的形状，照着追就会通。</p>
+  </div>
+
+  <h3>2.2 残差连接 —— 为什么要「加回去」</h3>
+  <p>每一层的输出不是 <code>y = f(x)</code>，而是 <code>y = x + f(x)</code>。多了一条「跳线」把原本的 x 直接送到后面。</p>
+
+  <pre><code><span class="c">// model.rs 的 DecoderLayer::forward，简化后长这样</span>
+<span class="k">let</span> residual = x;              <span class="c">// 先存一份</span>
+<span class="k">let</span> h = self.input_norm.forward(x)?;
+<span class="k">let</span> h = kda.forward(&amp;h)?;      <span class="c">// 算注意力</span>
+<span class="k">let</span> x = (residual + h)?;       <span class="c">// 加回去 ← 就是这行</span></code></pre>
+
+  <p>为什么要这样？两个原因，第二个比较重要：</p>
+  <ul>
+    <li><strong>前向</strong>：让信息有条「高速公路」可以直接流过去，不用每层都重新编码。</li>
+    <li><strong>反向</strong>：训练时梯度可以顺着跳线直接传回前面，24 层才训练得动。没有残差，深层网络根本学不起来。</li>
+  </ul>
+
+  <h3>2.3 RMSNorm —— 把数字缩回合理范围</h3>
+  <p>每层做两次。公式只有一行：</p>
+  <pre><code>y = x / sqrt(mean(x²) + ε) × weight</code></pre>
+  <p>意思是「把这一排 1536 个数字，除以它们的均方根」。效果是：不管前面怎么放大缩小，进来下一层时数值大小都差不多。</p>
+  <p>它跟课本上的 LayerNorm 差在哪？LayerNorm 会先「减掉均值」再除，RMSNorm <strong>不减均值</strong>，所以少一个步骤、快一点，效果几乎一样。代码在 <code>layers.rs</code>，只有 5 行。</p>
+
+  <h3>2.4 注意力 —— 让每个字去「看」前面的字</h3>
+  <p>最直觉的比喻是<strong>图书馆检索</strong>：</p>
+  <ul>
+    <li><strong>Q（Query，查询）</strong>：我想找什么 —— 我这个字现在需要什么信息？</li>
+    <li><strong>K（Key，索引）</strong>：每个字贴的标签 —— 我这里有什么信息？</li>
+    <li><strong>V（Value，内容）</strong>：标签对应的实际内容。</li>
+  </ul>
+  <p>流程就是：拿我的 Q 去跟所有 K 比相似度 → 相似度变成百分比（softmax）→ 用这些百分比去加权平均所有的 V。结果就是「我这个字，融合了前面相关字的信息」。</p>
+  <p>但这个方法有个致命缺点：<strong>序列越长，要记住的 K/V 越多，内存会爆。</strong>所以这个模型用了两种注意力混搭（第 5 节详细讲）。</p>
+
+  <h3>2.5 量化 —— 为什么 15 GB 能塞进 6 GB</h3>
+  <p>原始权重用 bf16 存，每个数字占 2 bytes。这个模型约有 <strong>77 亿个参数</strong>，所以文件 15.4 GB。</p>
+  <p>量化就是「<strong>用更少的位存同一个数字</strong>」：</p>
+  <table>
+    <thead><tr><th>精度</th><th>每个数字</th><th>总大小</th><th>精度损失</th></tr></thead>
+    <tbody>
+      <tr><td>bf16（原始）</td><td>16 bit</td><td>15.4 GB</td><td>无</td></tr>
+      <tr><td>Q8</td><td>8 bit</td><td>约 7.7 GB</td><td>极小</td></tr>
+      <tr><td><strong>Q4_K（本项目）</strong></td><td>约 4.5 bit</td><td><strong>约 4.3 GB</strong></td><td>小（实测误差 1.86%）</td></tr>
+    </tbody>
+  </table>
+  <p>怎么做到的？把数字分组（Q4_K 是 256 个一组），每组存一个「缩放系数」，组内每个数字只存「相对于系数的 4-bit 索引」。要用的时候再还原回来。</p>
+  <div class="callout ok">
+    <span class="label">重点</span>
+    <p><strong>权重存成 4-bit，但计算时还原成 F32 来算。</strong>所以省的是「存放空间」，不是「计算精度」。这也是为什么它还能答对问题。</p>
+  </div>
+</section>
+
+<section id="files">
+  <h2><span class="num">3</span>逐文件导读</h2>
+  <p class="section-intro">按难度排序，建议就照这个顺序读。总共 2176 行，但真正需要细读的大概 400 行。</p>
+
+  <table>
+    <thead>
+      <tr><th>顺序</th><th>文件</th><th>行数</th><th>难度</th><th>一句话</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>1</td><td class="mono">quant.rs</td><td>69</td><td class="diff easy">入门</td><td>把权重压成 4-bit 的线性层</td></tr>
+      <tr><td>2</td><td class="mono">layers.rs</td><td>99</td><td class="diff easy">入门</td><td>RMSNorm 和 SwiGLU 两个积木</td></tr>
+      <tr><td>3</td><td class="mono">config.rs</td><td>124</td><td class="diff easy">入门</td><td>参数表 + 两行「这层用哪种结构」</td></tr>
+      <tr><td>4</td><td class="mono">moe.rs</td><td>220</td><td class="diff mid">中等</td><td>128 个专家怎么挑 8 个</td></tr>
+      <tr><td>5</td><td class="mono">attention.rs</td><td>652</td><td class="diff hard">最难</td><td>KDA、MLA、RoPE 三种机制</td></tr>
+      <tr><td>6</td><td class="mono">model.rs</td><td>590</td><td class="diff mid">中等</td><td>把 24 层串起来 + 加载权重</td></tr>
+      <tr><td>7</td><td class="mono">main.rs</td><td>422</td><td class="diff mid">中等</td><td>包成 HTTP API</td></tr>
+    </tbody>
+  </table>
+
+  <h3>1 · quant.rs（69 行）</h3>
+  <p><strong>在做什么：</strong>提供一个「长得跟普通线性层一样」的 4-bit 版本，叫 <code>QLinear</code>。上层完全不需要知道底层是量化的。</p>
+  <p><strong>重点看两个函数：</strong></p>
+  <ul>
+    <li><code>from_tensor()</code> —— 把完整精度的权重搬到 GPU，然后<strong>在 GPU 上</strong>量化成 Q4_K。</li>
+    <li><code>forward()</code> —— 把输入转 F32 → 做量化矩阵乘法 → 转回原本类型。</li>
+  </ul>
+  <p><strong>读的时候想：</strong>为什么先搬到 GPU 才量化？（答案在注释里：避免在 CPU 多留一份 F32 副本。）</p>
+
+  <h3>2 · layers.rs（99 行）</h3>
+  <p><strong>在做什么：</strong>两个最基础的积木，整个网络都在重复用它们。</p>
+  <ul>
+    <li><code>RmsNorm</code> —— 5 行数学，第 2.3 节讲过。</li>
+    <li><code>SwiGluMlp</code> —— 三条线性层：<code>down(silu(gate(x)) × up(x))</code>。用一条分支去「控制」另一条分支，这就是 GLU 家族的核心思想。</li>
+  </ul>
+  <p><strong>这里有一个很好的练习：</strong>把 <code>silu</code> 换成 <code>relu</code> 或者去掉，看看输出怎么变。这是理解「激活函数在干什么」最快的方式。</p>
+
+  <h3>3 · config.rs（124 行）</h3>
+  <p><strong>在做什么：</strong>把 <code>config.json</code> 读成 Rust 结构体。除了字段声明，只有两个小函数：</p>
+  <pre><code><span class="k">pub fn</span> is_mla_layer(&amp;self, idx: usize) -&gt; bool {
+    (idx + 1) % self.layer_group_size == 0     <span class="c">// 每 4 层的第 4 层</span>
+}
+<span class="k">pub fn</span> is_moe_layer(&amp;self, idx: usize) -&gt; bool {
+    idx &gt;= self.first_k_dense_replace              <span class="c">// 第 0 层之后都是 MoE</span>
+}</code></pre>
+  <p><strong>这两行决定了整个模型的骨架</strong>，值得停下来想一下：<code>layer_group_size = 4</code> 所以 idx 3、7、11、15、19、23 是 MLA。</p>
+
+  <h3>4 · moe.rs（220 行）</h3>
+  <p><strong>在做什么：</strong>混合专家。128 个专家，每个 token 只挑 8 个来算。第 4 节有完整拆解。</p>
+
+  <h3>5 · attention.rs（652 行，最难）</h3>
+  <p><strong>在做什么：</strong>三种机制。</p>
+  <ul>
+    <li><code>CausalConv1d</code>（约 60 行）—— 因果短卷积，让相邻 4 个 token 的信息混合。建议<strong>先读这个</strong>，它是三个里面最单纯的。</li>
+    <li><code>InterleavedRope</code>（约 50 行）—— 旋转位置编码。把向量两两一组当复数旋转，角度跟位置成正比。看不懂数学没关系，记住「它负责告诉模型谁在前面、谁在后面」就够了。</li>
+    <li><code>KdaAttention</code>（约 100 行）—— 线性注意力，维护一个「记忆矩阵」，逐 token 更新。</li>
+    <li><code>MlaAttention</code>（约 140 行）—— 潜在空间注意力，先压缩再解压，省 KV cache。</li>
+  </ul>
+  <div class="callout warn">
+    <span class="label">如果卡住</span>
+    <p>第一次读 <code>attention.rs</code> 一定会有挫折感，这很正常。建议<strong>先只读 <code>MlaAttention</code></strong>，它跟标准 Transformer 的注意力最像；等那个通了，再回来看 KDA。KDA 的 delta 规则建议先看第 5 节的图，再对照代码。</p>
+  </div>
+
+  <h3>6 · model.rs（590 行）</h3>
+  <p><strong>在做什么：</strong>两件大事。</p>
+  <ul>
+    <li><code>load_from_dir()</code>（约 330 行）—— 很长但很笨：把 32 个权重分片打开，逐层读出来、量化、放上 GPU。<strong>这段可以快速扫过</strong>，因为它就是不断重复「取张量 → 量化 → 搬到 GPU」。</li>
+    <li><code>forward_step()</code> + <code>generate()</code>（约 70 行）—— <strong>这段要细读</strong>，是整个推理的核心。</li>
+  </ul>
+  <p><code>generate()</code> 就是一个循环：算分数 → 套重复惩罚 → 取最高 → 接回去 → 再算。你看到的「生成 91 tokens，耗时 12.20s」就是这个循环跑了 91 次。</p>
+
+  <h3>7 · main.rs（422 行）</h3>
+  <p><strong>在做什么：</strong>把模型包成 HTTP 服务。跟模型本身无关，学的是「怎么把东西变成 API」。</p>
+  <p>三个地方值得看：</p>
+  <ul>
+    <li>提示词怎么拼（<code>chat_completions</code> 里，那一堆 <code>&lt;role&gt;</code> 标记）</li>
+    <li><code>strip_think()</code> —— 怎么把模型的思考过程切掉</li>
+    <li><code>Mutex</code> —— 为什么同一时间只能有一个请求用模型</li>
+  </ul>
+</section>
+
+<section id="moe">
+  <h2><span class="num">4</span>深入：128 选 8 的路由</h2>
+  <p class="section-intro">MoE 的核心问题只有一个：一个 token 进来，该交给哪 8 个专家？</p>
+
+  <div class="flow">
+    <div class="step"><b>1 打分</b><span>128 个专家各给一个分</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>2 分组</b><span>128 个分成 8 组</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>3 选组</b><span>取分数最高的 4 组</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>4 选专家</b><span>从 4 组里挑最高 8 个</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>5 加权</b><span>输出加权相加</span></div>
+  </div>
+
+  <h3>为什么要「先选组」？</h3>
+  <p>因为 GPU 喜欢批处理。如果 8 个专家散落在 128 个位置，每次都要跳来跳去；先锁定 4 组（64 个）再挑，内存访问比较集中，实际跑起来快很多。</p>
+
+  <h3>为什么要有「偏置」？</h3>
+  <p>这是 MoE 的老问题：<strong>模型会偷懒，一直用同样那几个专家</strong>，其他专家永远学不到东西。</p>
+  <p>解法是给每个专家一个可学习的「加分/扣分」。某个专家被选太多次，它的分数就被压低一点。注意代码里的细节：</p>
+  <pre><code><span class="c">// 挑选用「含偏置」的分数</span>
+<span class="k">let</span> routing_scores = scores.broadcast_add(&amp;self.expert_bias)?;
+
+<span class="c">// 但最后的权重用「不含偏置」的原始分数</span>
+<span class="k">let</span> selected = candidates.map(|(idx, _)| (idx, raw_scores[idx]));</code></pre>
+  <p><strong>偏置只负责「谁被选中」，不影响「权重数值」。</strong>这个细节很重要，很多实现会搞混。</p>
+
+  <h3>还有一个「共享专家」</h3>
+  <p>除了 128 选 8 的路由专家，还有一个<strong>所有 token 都会经过</strong>的共享专家。它提供「基础能力」，避免路由选错就完全失效。最后输出是两者相加：</p>
+  <pre><code>输出 = 共享专家的输出 + Σ(选中的 8 个专家输出 × 各自权重)</code></pre>
+</section>
+
+<section id="attn">
+  <h2><span class="num">5</span>深入：KDA 与 MLA</h2>
+  <p class="section-intro">两种注意力解决同一个问题的两端：一个要快，一个要准。</p>
+
+  <table>
+    <thead>
+      <tr><th></th><th>KDA（线性注意力）</th><th>MLA（潜在空间注意力）</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>层数</td><td>18 层</td><td>6 层</td></tr>
+      <tr><td>怎么记住历史</td><td>压成一个固定大小的<strong>记忆矩阵</strong></td><td>保留所有 K/V，但<strong>压缩成 512 维</strong>再解压</td></tr>
+      <tr><td>计算量</td><td>常数 O(1)，跟长度无关</td><td>随长度增长</td></tr>
+      <tr><td>能看多远</td><td>间接（记忆会衰减）</td><td>精确回看全部</td></tr>
+      <tr><td>角色</td><td>日常处理，省资源</td><td>关键检索，保精度</td></tr>
+    </tbody>
+  </table>
+
+  <h3>KDA 的四步（每读一个 token 做一次）</h3>
+  <div class="flow">
+    <div class="step"><b>1 衰减</b><span>state × alpha</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>2 预测</b><span>用记忆猜 value</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>3 修正</b><span>把误差写回去</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>4 读出</b><span>用 query 取结果</span></div>
+  </div>
+
+  <p>这叫 <strong>delta 规则</strong>：只把「还不知道的部分」写进记忆，避免重复覆盖。就像你已经记住的东西不用再记一次，只记新的。</p>
+
+  <div class="callout warn">
+    <span class="label">这里有一个真实的坑</span>
+    <p>第 1 步的 <code>alpha</code>（衰减因子）怎么算，官方有<strong>两条分支</strong>，公式完全不同。这个模型的 <code>config.json</code> 是 <code>kda_safe_gate: true</code>，要走的是：</p>
+    <pre style="margin:10px 0 0"><code>alpha = exp( lower_bound × sigmoid( exp(A_log) × (g + dt_bias) ) )</code></pre>
+    <p style="margin-top:10px">如果误用另一条 <code>-exp(A_log) × softplus(g + dt_bias)</code>，模型不会报错，只会<strong>输出流畅但答非所问的废话</strong>。这种 bug 最难抓 —— 因为程序跑得动、数字也正常。</p>
+  </div>
+
+  <h3>MLA 的核心：压缩再解压</h3>
+  <pre><code><span class="c">// 查询：1536 → 压成 256 → 解压成 16 个头 × 192 维</span>
+x → q_a_proj → q_a_norm → q_b_proj → Q
+
+<span class="c">// 键值：1536 → 压成 (512 + 64) → 解压成 K 和 V</span>
+x → kv_a_proj → kv_a_norm → kv_b_proj → K, V</code></pre>
+  <p>重点在 <strong>KV cache 只需要存 512 维</strong>，而不是「16 个头 × 192 维 = 3072 维」。省了 6 倍，这就是它能跑长文本的原因。</p>
+  <p>另外 Q/K 被拆成两半：<strong>128 维「不旋转」+ 64 维「要旋转」</strong>。旋转的那半走 RoPE 注入位置信息，这是 MLA 的标准做法。</p>
+</section>
+
+<section id="trace">
+  <h2><span class="num">6</span>追踪一次完整推理</h2>
+  <p class="section-intro">把数字填进去，你会发现没那么抽象。</p>
+
+  <p>假设你问「什么是机器学习」，实际发生的事：</p>
+
+  <table>
+    <thead><tr><th>步骤</th><th>形状变化</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>分词</td><td class="mono">文字 → [8]</td><td>8 个 token id，例如 [101, 8823, …]</td></tr>
+      <tr><td>加模板</td><td class="mono">[8] → [23]</td><td>加上 <code>&lt;role&gt;SYSTEM&lt;/role&gt;</code> 等标记后变 23 个</td></tr>
+      <tr><td>词嵌入</td><td class="mono">[23] → [1, 23, 1536]</td><td>每个 id 查表换成 1536 个数字</td></tr>
+      <tr><td>24 层</td><td class="mono">[1, 23, 1536] → 同形状</td><td>形状不变，只有数值被反复加工</td></tr>
+      <tr><td>取最后一个</td><td class="mono">[1, 23, 1536] → [1536]</td><td>只留第 23 个位置</td></tr>
+      <tr><td>输出头</td><td class="mono">[1536] → [157184]</td><td>算出每个候选 token 的分数</td></tr>
+      <tr><td>取最高</td><td class="mono">[157184] → 一个 id</td><td>贪婪解码：直接选分数最高的</td></tr>
+    </tbody>
+  </table>
+
+  <p>然后把这个 id 接回去，重复 91 次，就有 91 个 token 的回答。</p>
+
+  <div class="callout">
+    <span class="label">为什么要「只取最后一个」？</span>
+    <p>因为我们要预测的是「接下来该说什么」。前面 22 个位置算出来的东西，只是为了让第 23 个位置能「看到」完整上下文 —— 它们的输出不需要保留。</p>
+  </div>
+
+  <h3>贪婪解码长什么样</h3>
+  <pre><code><span class="c">// model.rs 的 generate()，核心就这几行</span>
+<span class="k">let</span> next_token = logits_vec
+    .iter()
+    .enumerate()
+    .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap())  <span class="c">// 找最大</span>
+    .map(|(idx, _)| idx <span class="k">as</span> u32);
+
+<span class="k">if</span> next_token == self.eos_token_id { <span class="k">break</span>; }  <span class="c">// 讲完了就停</span></code></pre>
+  <p>「贪婪」的意思是永远选当下最有把握的那个字。好处是稳定，坏处是容易鬼打墙（一直重复同样的话）—— 所以代码里加了「重复惩罚」。</p>
+</section>
+
+<section id="labs">
+  <h2><span class="num">7</span>五个动手实验</h2>
+  <p class="section-intro">读十遍不如改一次。这些都不用懂数学就能做。</p>
+
+  <div class="card">
+    <h4>实验 1 · 看中文怎么被拆成 token</h4>
+    <pre style="margin-bottom:0"><code>curl -s http://127.0.0.1:8080/v1/tokens \
+  -H "Content-Type: application/json" \
+  -d '{"text":"什么是机器学习"}'</code></pre>
+  </div>
+  <p>你会发现中文一个字可能被切成 1~2 个 token，而英文一个单词常常是 1 个 token。这解释了为什么中文比较耗 token。</p>
+
+  <div class="card">
+    <h4>实验 2 · 关掉重复惩罚，看它鬼打墙</h4>
+    <p>打开 <code>src/model.rs</code>，找到 <code>generate()</code> 里的 <code>1.15</code>，改成 <code>1.0</code>（等于关掉），重新编译执行。你会看到模型开始无限重复同一句话。</p>
+    <p style="margin-bottom:0">再改成 <code>1.5</code>，它会变得非常保守、句子变短。<strong>这就是「采样策略」在控制什么。</strong></p>
+  </div>
+
+  <div class="card">
+    <h4>实验 3 · 比较思考模式开关</h4>
+    <pre style="margin-bottom:0"><code>LING_THINKING=off ./target/release/ling_server</code></pre>
+  </div>
+  <p>同一个问题问两次。开着思考时，它会先自言自语推理再回答（比较准但慢）；关掉时直接回答（快但可能粗心）。这是现在所有推理模型的共同设计。</p>
+
+  <div class="card">
+    <h4>实验 4 · 打印形状，确认你的理解</h4>
+    <p>在 <code>model.rs</code> 的 <code>forward_step()</code> 循环里加一行：</p>
+    <pre><code><span class="k">for</span> (i, layer) <span class="k">in</span> self.layers.iter_mut().enumerate() {
+    h = layer.forward(&amp;h, &amp;self.rope)?;
+    <span class="k">if</span> i == 0 { println!(<span class="s">"[第 0 层输出] {:?}"</span>, h.dims()); }  <span class="c">// ← 加这行</span>
+}</code></pre>
+    <p style="margin-bottom:0">你会看到形状始终是 <code>[1, 23, 1536]</code> —— 这就是「形状不变、数值在变」的实证。</p>
+  </div>
+
+  <div class="card">
+    <h4>实验 5 · 破坏一个地方，看它怎么坏</h4>
+    <p>把 <code>layers.rs</code> 里 RmsNorm 的 <code>+ self.eps</code> 去掉，或者把 <code>silu</code> 换成 <code>relu</code>，重新跑。</p>
+    <p style="margin-bottom:0">这是最有效的学习方式：<strong>知道「不这样做会怎样」，才真的懂「为什么要这样做」。</strong>（记得改回来，或者先备份。）</p>
+  </div>
+</section>
+
+<section id="glossary">
+  <h2><span class="num">8</span>名词对照表</h2>
+  <p class="section-intro">读代码时卡住的名词，回来查这里。</p>
+
+  <table>
+    <thead><tr><th>名词</th><th>白话解释</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">token</td><td>模型的最小单位。不是「字」，是「词片段」。中文常常一个字一个 token。</td></tr>
+      <tr><td class="mono">logits</td><td>还没经过 softmax 的原始分数。输出头吐出 157184 个数字，就是 logits。</td></tr>
+      <tr><td class="mono">hidden_size</td><td>每个 token 用几个数字表示。本模型 1536。</td></tr>
+      <tr><td class="mono">head / head_dim</td><td>注意力切成几个「头」（16 个），每个头几维（128）。多头 = 同时从不同角度看。</td></tr>
+      <tr><td class="mono">RoPE</td><td>旋转位置编码。用「旋转角度」表示位置，让模型知道谁在前谁在后。</td></tr>
+      <tr><td class="mono">KV cache</td><td>生成时把算过的 K/V 存起来，避免每次重算。长文本时它是内存杀手。</td></tr>
+      <tr><td class="mono">MoE</td><td>混合专家。多个专家网络，每个 token 只启用其中几个。</td></tr>
+      <tr><td class="mono">top-k</td><td>取前 k 个。MoE 的「选 8 个专家」、采样时的「取前 k 个候选」都是这个。</td></tr>
+      <tr><td class="mono">softmax</td><td>把一堆分数变成加起来等于 1 的百分比。</td></tr>
+      <tr><td class="mono">sigmoid</td><td>把任意数字压到 0~1 之间。用来当「门控」。</td></tr>
+      <tr><td class="mono">residual</td><td>残差。<code>y = x + f(x)</code> 的那个 <code>+ x</code>。</td></tr>
+      <tr><td class="mono">bf16 / F16</td><td>16 位浮点数。bf16 范围大、F16 精度高。这个模型原生是 bf16。</td></tr>
+      <tr><td class="mono">Q4_K</td><td>一种 4-bit 量化格式，每 256 个数字一组，带缩放系数。</td></tr>
+      <tr><td class="mono">greedy</td><td>贪婪解码：每次直接选分数最高的 token。</td></tr>
+      <tr><td class="mono">EOS</td><td>End Of Sequence，结束符。本模型是 156895（<code>&lt;|role_end|&gt;</code>）。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="next">
+  <h2><span class="num">9</span>接下来读什么</h2>
+  <p class="section-intro">这份代码读完，你大概知道「一个模型怎么跑起来」。想再往前的话：</p>
+
+  <ul>
+    <li><strong>想搞懂训练</strong> —— 读反向传播和优化器。这是另一座山，但概念比你想的简单：就是「算出错多少，然后往反方向调整」。</li>
+    <li><strong>想搞懂注意力数学</strong> —— 从标准的 <code>softmax(QKᵀ/√d)V</code> 开始，只有这一行。KDA 和 MLA 都是它的变体。</li>
+    <li><strong>想自己写一个小模型</strong> —— 从 2 层、64 维的玩具模型开始，用 <code>candle</code> 或 PyTorch 都可以。跑得起来比什么都重要。</li>
+    <li><strong>想优化推理速度</strong> —— 研究 KV cache、批处理、量化格式。这个项目还有很多可以加速的地方（例如 MoE 目前是逐 token 循环，改成批处理会快很多）。</li>
+  </ul>
+
+  <div class="callout ok">
+    <span class="label">最后一句话</span>
+    <p>你现在二年级就摸到这个，已经比很多人早了。不要急着「全部看懂」—— 先挑一个文件，把它读到能跟别人讲清楚为止。那个「能讲清楚」的瞬间，才是真的学会了。</p>
+  </div>
+</section>
+
+<footer>
+  <p>对应代码版本：<code>~/ling_server</code> · 7 个文件 · 2176 行 Rust<br>
+  模型：Ling 3.0 tiny（Bailing-MoE-V3 架构）· 24 层 · 128 专家 · 4-bit 量化</p>
+</footer>
+
+</main>
+</div>
+</body>
+</html>

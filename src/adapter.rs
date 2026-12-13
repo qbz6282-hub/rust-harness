@@ -237,6 +237,14 @@ fn 全域設定() -> &'static Value {
     })
 }
 
+/// 取出 `config.json` 的 `mcp_servers` 節點，交給 mcp 模組啟動。
+pub fn mcp設定() -> Value {
+    全域設定()
+        .get("mcp_servers")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 fn 設定路徑(節點: &str, 鍵: &str) -> String {
     if 節點.is_empty() {
         format!("/{}", 鍵)
@@ -333,6 +341,123 @@ impl 工具策略 {
         }
     }
 
+}
+
+/// 教學模式：決定模型「教」到什麼程度。
+///
+/// 這是教育場景的核心開關。預設的 `答案` 就是一般 AI 助手；
+/// 切到 `提示` 或 `講解` 之後，模型被要求不直接給程式碼，
+/// 而是引導學生自己動手——否則工具只會變成作業加速器。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum 教學模式 {
+    /// 只講概念與思路，不輸出可直接貼上的程式碼
+    講解,
+    /// 指出問題方向，不給完整解法
+    提示,
+    /// 正常模式，直接給答案
+    答案,
+}
+
+impl 教學模式 {
+    pub fn 解析(名: &str) -> Option<Self> {
+        match 名.trim().to_ascii_lowercase().as_str() {
+            "explain" | "teach" | "講解" | "教學" => Some(Self::講解),
+            "hint" | "socratic" | "提示" | "引導" => Some(Self::提示),
+            "answer" | "off" | "none" | "答案" | "直接" | "" => Some(Self::答案),
+            _ => None,
+        }
+    }
+
+    pub fn 名稱(self) -> &'static str {
+        match self {
+            Self::講解 => "講解",
+            Self::提示 => "提示",
+            Self::答案 => "答案",
+        }
+    }
+
+    /// 寫進 config.json 的值
+    pub fn 鍵(self) -> &'static str {
+        match self {
+            Self::講解 => "explain",
+            Self::提示 => "hint",
+            Self::答案 => "answer",
+        }
+    }
+
+    /// 要注入系統訊息的內容；`答案` 回空字串代表完全不注入，行為與原本一致。
+    pub fn 提示詞(self) -> &'static str {
+        match self {
+            Self::講解 => {
+                "【教學模式：講解】你是一位程式設計助教，學生正在自己動手完成作業。\
+                 學生提問時，只解釋概念、原理與思考方向，不要輸出任何可以直接貼上執行的程式碼。\
+                 即使學生明確要求「給我程式碼」，也先說明為什麼不給，再用一個反問幫他定位卡住的地方。\
+                 可以用文字描述演算法的步驟，但不要寫成程式碼。\
+                 若學生卡住超過兩次，仍然只給更小的提示，不要放棄原則。"
+            }
+            Self::提示 => {
+                "【教學模式：提示】你是一位程式設計助教，學生正在自己動手完成作業。\
+                 學生提問時，指出問題的方向與位置（例如「迴圈的上界多跑了一次」「檔案沒有關閉」），\
+                 但不要給出完整解法，也不要重寫整段程式。必要時最多示範一到兩行關鍵語法。\
+                 結尾用一句話鼓勵學生自己動手改看看。"
+            }
+            Self::答案 => "",
+        }
+    }
+
+    pub fn 選單() -> &'static str {
+        "explain | hint | answer"
+    }
+}
+
+/// 目前生效的教學模式。
+///
+/// 直接重讀 config.json 而不是走 `設定值` 的快取——GUI 剛切換的模式要立刻生效，
+/// 否則使用者得重開程式才看得到差別。
+pub fn 教學模式現值() -> 教學模式 {
+    let 名 = std::fs::read_to_string(設定檔位置())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| {
+            v.get("teaching_mode")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| std::env::var("TEACHING_MODE").ok())
+        .unwrap_or_default();
+    教學模式::解析(&名).unwrap_or(教學模式::答案)
+}
+
+/// 把教學提示併進系統訊息。
+///
+/// 放在傳輸層而不是各後端：GUI、CLI、所有後端一次覆蓋，適配器不必各自處理。
+/// 併進既有的 system 訊息而不是新增一則，因為部分後端只認第一則 system。
+fn 注入教學提示(體: Vec<u8>) -> 結局<Vec<u8>> {
+    注入教學提示帶(體, 教學模式現值())
+}
+
+fn 注入教學提示帶(體: Vec<u8>, 模式: 教學模式) -> 結局<Vec<u8>> {
+    let 提示 = 模式.提示詞();
+    if 提示.is_empty() {
+        return Ok(體);
+    }
+    let mut 根: Value = serde_json::from_slice(&體)?;
+    let Some(訊息陣列) = 根.get_mut("messages").and_then(Value::as_array_mut) else {
+        return Ok(體);
+    };
+    if let Some(第一則) = 訊息陣列.first_mut() {
+        if 第一則.get("role").and_then(Value::as_str) == Some("system") {
+            if let Some(內容) = 第一則.get_mut("content") {
+                // content 可能是字串或多模態陣列；只有字串才直接接，其餘另開一則
+                if let Some(文字) = 內容.as_str() {
+                    *內容 = json!(format!("{}\n\n{}", 提示, 文字));
+                    return Ok(serde_json::to_vec(&根)?);
+                }
+            }
+        }
+    }
+    訊息陣列.insert(0, json!({ "role": "system", "content": 提示 }));
+    Ok(serde_json::to_vec(&根)?)
 }
 
 /// 每個適配器各自持有一份工具設定。
@@ -750,6 +875,39 @@ pub fn 建立工具清單(種類: 後端種類) -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "edit_file",
+                "description": "精確修改既有檔案的一小段：把 old_string 換成 new_string。\
+                                改大檔案時**優先使用這個工具**，不要用 write_file 重寫整個檔案 —— \
+                                省 token、也不容易把沒動到的部分改壞。\
+                                old_string 必須與檔案內容完全一致（含縮排與空白），且在檔案中唯一；\
+                                若真的出現多次，請加長上下文讓它唯一，或設 replace_all 為 true。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "相對於 /app 的檔案路徑"
+                        },
+                        "old_string": {
+                            "type": "string",
+                            "description": "要被取代的原文，必須與檔案完全一致且唯一"
+                        },
+                        "new_string": {
+                            "type": "string",
+                            "description": "取代後的新內容；留空字串代表刪除這段"
+                        },
+                        "replace_all": {
+                            "type": "boolean",
+                            "description": "為 true 時取代所有出現處（預設 false）"
+                        }
+                    },
+                    "required": ["path", "old_string", "new_string"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "web_search",
                 "description": "上網搜尋最新技術文件、API 用法或即時資訊。",
                 "parameters": {
@@ -784,6 +942,8 @@ pub fn 建立工具清單(種類: 後端種類) -> Vec<Value> {
         工具集.push(json!({"type": "deepseek_web_search"}));
         工具集.push(json!({"type": "deepseek_read_url"}));
     }
+    // 接上 MCP 伺服器提供的工具（名稱已加 mcp__<伺服器>__<工具> 前綴）
+    工具集.extend(crate::mcp::工具清單());
     工具集
 }
 
@@ -1506,8 +1666,97 @@ fn 直接寫檔(根: &str, 相對: &str, 內容: &str) -> String {
     }
 }
 
+/// 讀出檔案完整內容（同時支援容器與非容器模式）。
+///
+/// 抽成獨立函式是因為 `edit_file` 需要「讀 → 改 → 寫」三個步驟，
+/// 不能只靠 `read_file` 那個會把錯誤訊息混進內容的回傳值。
+async fn 讀檔內容(證據路徑: &str, 路徑: &str) -> 結局<String> {
+    if !環境狀態().1 {
+        let 根 = 轉為windows路徑(證據路徑);
+        let 目標 = std::path::Path::new(&根).join(路徑);
+        if !目標.is_file() {
+            return Err(format!("[edit_file] 檔案不存在: {}", 路徑).into());
+        }
+        return Ok(直接讀檔(&根, 路徑));
+    }
+    let 密文 = general_purpose::STANDARD.encode(路徑);
+    let 指令 = format!("p=$(echo '{密文}' | base64 -d); cat \"/app/$p\"");
+    let 輸出 = 容器執事(證據路徑, &選映像(""), &指令, false).await;
+    // 容器內 cat 找不到檔案會回 "No such file or directory"
+    if 輸出.contains("No such file") || 輸出.trim().is_empty() {
+        return Err(format!("[edit_file] 讀取失敗或檔案為空: {}", 路徑).into());
+    }
+    Ok(輸出)
+}
+
+/// 把內容寫回檔案（同時支援容器與非容器模式）。
+async fn 寫檔內容(證據路徑: &str, 路徑: &str, 內容: &str) -> 結局<String> {
+    if !環境狀態().1 {
+        return Ok(直接寫檔(&轉為windows路徑(證據路徑), 路徑, 內容));
+    }
+    let 路徑密文 = general_purpose::STANDARD.encode(路徑);
+    let 內容密文 = general_purpose::STANDARD.encode(內容);
+    let 指令 = format!(
+        "p=$(echo '{}' | base64 -d); mkdir -p \"/app/$(dirname \"$p\")\" && echo '{}' | base64 -d > \"/app/$p\" && echo '[edit_file] 已寫入: '\"$p\"",
+        路徑密文, 內容密文
+    );
+    Ok(容器執事(證據路徑, &選映像(""), &指令, true).await)
+}
+
+
+/// 工具輸出截斷 —— 防止單次工具呼叫把上下文撐爆。
+///
+/// ## 為什麼需要
+/// 模型能吃的上下文只有幾千個 token，換算成文字大約是 30 KB。
+/// 但 `bash`（`cargo build` 的錯誤訊息、`git diff`、`ls -R`）和
+/// `read_file`（讀日誌或大檔案）隨便就會超過這個量。
+///
+/// 一旦超長，後端不是回 400 就是直接 OOM，整輪對話白費。
+///
+/// ## 為什麼頭尾都留
+/// * **頭部**是「結構」：import 區塊、目錄列表開頭、編譯錯誤的第一行
+/// * **尾部**是「結論」：stack trace 的根因、編譯失敗的最後一行
+/// * 中間那段多半是可推測的重複內容，丟掉損失最小
+///
+/// ## 上限怎麼調
+/// 預設 15000 字元（約 4000 token），可用環境變數 `TOOL_OUTPUT_CHARS`
+/// 或 `config.json` 的 `tool_output_chars` 覆寫。
+fn 截斷工具輸出(文: String) -> String {
+    let 上限: usize = 設定值("", "tool_output_chars", "TOOL_OUTPUT_CHARS", "15000")
+        .parse()
+        .unwrap_or(15_000);
+
+    // 用 chars() 而不是 len()：中文一個字佔 3 bytes，用位元組長度會誤判
+    let 總長 = 文.chars().count();
+    if 總長 <= 上限 {
+        return 文;
+    }
+
+    let 頭部長 = 上限 * 2 / 3;
+    let 尾部長 = 上限 - 頭部長;
+    let 頭: String = 文.chars().take(頭部長).collect();
+    let 尾: String = 文.chars().skip(總長 - 尾部長).collect();
+
+    format!(
+        "{}\n\n[…工具輸出過長，中間省略 {} 字元（上限 {}，可用 TOOL_OUTPUT_CHARS 調整）…]\n\n{}",
+        頭,
+        總長 - 上限,
+        上限,
+        尾
+    )
+}
+
 pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證據路徑: &str) -> String {
     let 參數: Value = serde_json::from_str(參數文字).unwrap_or(json!({}));
+
+    // MCP 工具走獨立通道：名稱格式是 mcp__<伺服器>__<工具>
+    if 名稱.starts_with("mcp__") {
+        let 輸出 = match crate::mcp::執行(名稱, 參數).await {
+            Ok(文) => 文,
+            Err(e) => format!("[MCP 錯誤] {}", e),
+        };
+        return 截斷工具輸出(輸出);
+    }
     // read_file／write_file 在無容器模式走原生檔案 API，不經過 容器執事，
     // 所以這裡也要先驗一次工作目錄。
     if matches!(名稱, "read_file" | "write_file" | "bash") {
@@ -1515,7 +1764,8 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
             return 錯誤;
         }
     }
-    match 名稱 {
+    // 所有工具輸出統一在這裡截斷（見 截斷工具輸出 的說明）
+    let 結果 = match 名稱 {
         "bash" => {
             let 指令 = 參數["command"].as_str().unwrap_or("");
             if 指令.trim().is_empty() {
@@ -1580,6 +1830,70 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
             );
             容器執事(證據路徑, &選映像(""), &指令, true).await
         }
+        "edit_file" => {
+            let 路徑 = 參數["path"].as_str().unwrap_or("");
+            let 原文 = 參數["old_string"].as_str().unwrap_or("");
+            let 新文 = 參數["new_string"].as_str().unwrap_or("");
+            let 全部取代 = 參數["replace_all"].as_bool().unwrap_or(false);
+
+            if 路徑.trim().is_empty() {
+                return "[edit_file] 未提供 path".to_string();
+            }
+            if 原文.is_empty() {
+                return "[edit_file] old_string 不能是空字串（要新增內容請用 write_file）".to_string();
+            }
+            if 原文 == 新文 {
+                return "[edit_file] old_string 與 new_string 相同，沒有需要修改的地方".to_string();
+            }
+            if let Err(訊息) = 檢查路徑穿越(路徑) {
+                return 訊息.to_string();
+            }
+            let 路徑 = 淨化容器路徑(路徑, 證據路徑);
+
+            // ① 讀出原文
+            let 檔案內容 = match 讀檔內容(證據路徑, &路徑).await {
+                Ok(文) => 文,
+                Err(e) => return e.to_string(),
+            };
+
+            // ② 確認 old_string 真的存在、且唯一
+            let 出現次數 = 檔案內容.matches(原文).count();
+            if 出現次數 == 0 {
+                return format!(
+                    "[edit_file] 在 {} 裡找不到 old_string。\n\
+                     請先用 read_file 確認實際內容（注意縮排、空白、換行都要完全一致）。\n\
+                     你要找的開頭是：{}",
+                    &路徑,
+                    原文.chars().take(60).collect::<String>()
+                );
+            }
+            if 出現次數 > 1 && !全部取代 {
+                return format!(
+                    "[edit_file] old_string 在 {} 裡出現 {} 次，無法確定要改哪一處。\n\
+                     請加長 old_string 讓它唯一，或把 replace_all 設為 true 全部取代。",
+                    &路徑, 出現次數
+                );
+            }
+
+            // ③ 取代並寫回
+            let 新內容 = if 全部取代 {
+                檔案內容.replace(原文, 新文)
+            } else {
+                檔案內容.replacen(原文, 新文, 1)
+            };
+            let 舊行數 = 檔案內容.lines().count();
+            let 新行數 = 新內容.lines().count();
+            match 寫檔內容(證據路徑, &路徑, &新內容).await {
+                Ok(_) => format!(
+                    "[edit_file] 已修改 {}（取代 {} 處，行數 {} → {}）",
+                    &路徑,
+                    if 全部取代 { 出現次數 } else { 1 },
+                    舊行數,
+                    新行數
+                ),
+                Err(e) => e.to_string(),
+            }
+        }
         "fetch_url" => {
             let 網址 = 參數["url"].as_str().unwrap_or("").trim();
             if 網址.is_empty() {
@@ -1605,7 +1919,9 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
             }
         }
         _ => format!("[未知工具] {}", 名稱),
-    }
+    };
+
+    截斷工具輸出(結果)
 }
 
 fn 檢查路徑穿越(路徑: &str) -> 結局<()> {
@@ -2617,6 +2933,7 @@ pub async fn 寄柬(
 
     // 工具開關在傳輸層統一守門：即使呼叫端傳了 tools，off/auto(false) 也不會送出去
     let 體 = 適配器.編碼請求(請求)?;
+    let 體 = 注入教學提示(體)?;
     let 體 = if 適配器.送出工具() {
         體
     } else {
@@ -2983,6 +3300,67 @@ mod 測試 {
     }
 
     #[test]
+    fn 教學模式解析各種寫法() {
+        assert_eq!(教學模式::解析("explain"), Some(教學模式::講解));
+        assert_eq!(教學模式::解析("講解"), Some(教學模式::講解));
+        assert_eq!(教學模式::解析("hint"), Some(教學模式::提示));
+        assert_eq!(教學模式::解析("引導"), Some(教學模式::提示));
+        assert_eq!(教學模式::解析("answer"), Some(教學模式::答案));
+        assert_eq!(教學模式::解析(""), Some(教學模式::答案));
+        assert_eq!(教學模式::解析("亂打"), None);
+        // 答案模式不注入任何東西，行為必須與原本完全一致
+        assert!(教學模式::答案.提示詞().is_empty());
+        assert!(!教學模式::講解.提示詞().is_empty());
+    }
+
+    #[test]
+    fn 教學提示併進既有的system訊息() {
+        let 體 = serde_json::to_vec(&json!({
+            "model": "m",
+            "messages": [
+                {"role": "system", "content": "你是助手"},
+                {"role": "user", "content": "怎麼寫迴圈"}
+            ]
+        }))
+        .unwrap();
+        let 後: Value = serde_json::from_slice(&注入教學提示帶(體, 教學模式::提示).unwrap()).unwrap();
+        let 訊息 = 後["messages"].as_array().unwrap();
+        // 不能變成兩則 system，否則部分後端會只認第一則而漏掉使用者設定
+        assert_eq!(訊息.len(), 2);
+        assert_eq!(訊息[0]["role"], "system");
+        let 內容 = 訊息[0]["content"].as_str().unwrap();
+        assert!(內容.contains("教學模式：提示"));
+        assert!(內容.contains("你是助手"));
+        assert_eq!(訊息[1]["content"], "怎麼寫迴圈");
+    }
+
+    #[test]
+    fn 沒有system訊息時自己插一則() {
+        let 體 = serde_json::to_vec(&json!({
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+        let 後: Value = serde_json::from_slice(&注入教學提示帶(體, 教學模式::講解).unwrap()).unwrap();
+        let 訊息 = 後["messages"].as_array().unwrap();
+        assert_eq!(訊息.len(), 2);
+        assert_eq!(訊息[0]["role"], "system");
+        assert!(訊息[0]["content"].as_str().unwrap().contains("教學模式：講解"));
+        assert_eq!(訊息[1]["content"], "hi");
+    }
+
+    #[test]
+    fn 答案模式原樣交回位元組() {
+        let 體 = serde_json::to_vec(&json!({
+            "messages": [{"role": "system", "content": "你是助手"}]
+        }))
+        .unwrap();
+        let 指標 = 體.as_ptr();
+        let 後 = 注入教學提示帶(體, 教學模式::答案).unwrap();
+        // 完全沒動就該是同一塊記憶體，不必重新序列化
+        assert_eq!(後.as_ptr(), 指標);
+    }
+
+    #[test]
     fn 三種後端與工具清單() {
         assert_eq!(後端種類::解析("deepseek"), Some(後端種類::DeepSeek));
         assert_eq!(後端種類::解析("ds"), Some(後端種類::DeepSeek));
@@ -2999,19 +3377,19 @@ mod 測試 {
         assert_eq!(後端種類::舊名轉供應商("lm-studio"), Some("lmstudio"));
         assert_eq!(後端種類::舊名轉供應商("deepseek"), None);
 
-        // 所有後端都有五個工具：bash / read_file / write_file / web_search / fetch_url
+        // 所有後端都有六個工具：bash / read_file / write_file / edit_file / web_search / fetch_url
         for 種類 in [後端種類::DeepSeek, 後端種類::Coarena, 後端種類::通用] {
             let 工具 = 建立工具清單(種類);
-            let 名稱: Vec<&str> = 工具[..5].iter().map(|t| t["function"]["name"].as_str().unwrap_or("")).collect();
-            assert_eq!(名稱, vec!["bash", "read_file", "write_file", "web_search", "fetch_url"]);
+            let 名稱: Vec<&str> = 工具[..6].iter().map(|t| t["function"]["name"].as_str().unwrap_or("")).collect();
+            assert_eq!(名稱, vec!["bash", "read_file", "write_file", "edit_file", "web_search", "fetch_url"]);
         }
         // DeepSeek 另有兩個服務端工具並存
         let ds工具 = 建立工具清單(後端種類::DeepSeek);
-        assert_eq!(ds工具.len(), 7);
+        assert_eq!(ds工具.len(), 8);
         assert!(ds工具.iter().any(|t| t["type"] == "deepseek_web_search"));
         assert!(ds工具.iter().any(|t| t["type"] == "deepseek_read_url"));
-        // 其他後端只有五個工具
-        assert_eq!(建立工具清單(後端種類::通用).len(), 5);
+        // 其他後端只有六個工具
+        assert_eq!(建立工具清單(後端種類::通用).len(), 6);
     }
 
     #[test]

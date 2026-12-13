@@ -1,6 +1,23 @@
 {
-  "backend": "generic",
-  "generic_provider": "ollama",
+  "appearance": {
+    "accent": "#fff800",
+    "bg": "#12141a",
+    "panel": "#060b25",
+    "shadow": "1",
+    "text": "#d157ce"
+  },
+  "backend": "coarena",
+  "coarena": {
+    "api_key": "",
+    "base_url": "https://coarena.ai/api/v1",
+    "model": "deepseek-v4-1-flash-1017",
+    "tools": "auto"
+  },
+  "container": {
+    "use_podman": true,
+    "use_wsl": true,
+    "wsl_distro": "Ubuntu-22.04"
+  },
   "deepseek": {
     "api_key": "",
     "base_url": "https://api.deepseek.com/v1",
@@ -8,12 +25,9 @@
     "search_url": "https://api.deepseek.com/v1/tools",
     "tools": "on"
   },
-  "coarena": {
-    "api_key": "",
-    "base_url": "https://coarena.ai/api/v1",
-    "model": "deepseek-v4-1-flash-1017",
-    "tools": "on"
-  },
+  "evidence_path": "C:/智能體工作專區/很善",
+  "generic_provider": "ling_local",
+  "persist_sessions": true,
   "providers": {
     "groq": {
       "api_key": "",
@@ -22,53 +36,58 @@
       "name": "Groq",
       "tools": "on"
     },
+    "ling_local": {
+      "api_key": "",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "ling-3.0-tiny",
+      "name": "Ling-3.0-tiny (WSL2 自研引擎)",
+      "tools": "on"
+    },
+    "lmstudio": {
+      "host": "http://localhost:1234",
+      "model": "qwen/qwen3-vl-4b",
+      "tools": "啟"
+    },
+    "ollama": {
+      "api_key": "",
+      "host": "http://localhost:11434",
+      "model": "qwen2.5vl:7b",
+      "native": false,
+      "search_url": "https://ollama.com/api",
+      "tools": "auto"
+    },
+    "openrouter": {
+      "api_key": "",
+      "base_url": "https://openrouter.ai/api/v1",
+      "model": "baidu/ernie-5.5-flash-preview:free",
+      "tools": "on"
+    },
+    "qwen2.5": {
+      "api_key": "",
+      "base_url": "https://api.together.xyz/v1",
+      "model": "qwen2.5-latest",
+      "name": "qwen2.5-latest",
+      "tools": "auto"
+    },
+    "qwen3.5-4B": {
+      "api_key": "",
+      "base_url": "http://127.0.0.1:10100/inference/v1",
+      "model": "qwen3.5-4b",
+      "name": "千問三點五-四十億參數",
+      "tools": "自動"
+    },
     "together": {
       "api_key": "",
       "base_url": "https://api.together.xyz/v1",
       "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
       "name": "Together AI",
       "tools": "on"
-    },
-    "ollama": {
-      "name": "Ollama",
-      "base_url": "http://localhost:11434/v1",
-      "api_key": "",
-      "model": "qwen2.5vl:7b",
-      "tools": "on"
-    },
-    "lmstudio": {
-      "name": "LM Studio",
-      "base_url": "http://localhost:1234/v1",
-      "api_key": "",
-      "model": "qwen/qwen3-vl-4b",
-      "tools": "on"
-    },
-    "openrouter": {
-      "name": "OpenRouter",
-      "base_url": "https://openrouter.ai/api/v1",
-      "api_key": "",
-      "model": "baidu/ernie-5.5-flash-preview:free",
-      "tools": "on"
     }
   },
-  "container": {
-    "use_podman": true,
-    "use_wsl": true,
-    "image": "",
-    "image_python": "docker.io/library/python:3.12-slim",
-    "image_rust": "docker.io/library/rust:1-slim-bookworm"
-  },
-  "appearance": {
-    "bg": "#12141a",
-    "panel": "#1b1f27",
-    "text": "#e6e8ee",
-    "accent": "#4a9eff",
-    "shadow": "1"
-  },
-  "evidence_path": "%USERPROFILE%/coding_tools_workspace",
   "search_provider": "auto",
   "timeout_secs": 300,
-  "stream": "0",
-  "tools": "auto",
-  "persist_sessions": true
+  "tool_output_chars": 15000,
+  "context_budget_chars": 24000,
+  "mcp_servers": {},
+  "tools": "auto"
 }

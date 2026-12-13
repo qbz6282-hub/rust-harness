@@ -1,14 +1,52 @@
-# 馭笈
+# 馭笈 · yu4ji
+
+**一個 7 MB 的單檔 AI 代理程式。免安裝、免 Node、免 Python、免 Docker。**
+
+[English](README.en.md) · 繁體中文
+
+下載 zip → 解壓 → 雙擊 exe → 填入 API Key → 開始用。
+
+> 給「裝不了開發環境的電腦」用的 AI 編程助手 —— 學校機房、公用電腦、公司限制權限的機器。
+> 不用管理員權限，不會在你電腦上留下 Python 虛擬環境。
+
+<!-- 把下面這行換成你的 GIF：建議 30 秒，展示「下指令 → 模型改檔案 → 執行 → 成功」 -->
+![示範](docs/demo.gif)
+
+| | 馭笈 | Cline | OpenHands | Aider |
+|---|---|---|---|---|
+| 安裝方式 | **解壓即用** | VS Code + Node | Docker | Python + pip |
+| 需要管理員權限 | ❌ 不需要 | 要裝 VS Code | 要裝 Docker | 要裝 Python |
+| 執行檔大小 | **7 MB** | ~200 MB | ~2 GB 映像 | 視依賴 |
+| 多後端切換 | ✅ 改一行 config | 限支援的 | 限支援的 | 限支援的 |
+| 沙箱隔離 | ✅ Podman / 本機可切 | ❌ | ✅ | ❌ |
+| MCP 支援 | ✅ | ✅ | ✅ | 部分 |
+
+**適合誰**：在學校機房、圖書館電腦、或公司受控機器上想用 AI 寫程式的人。
+**不適合誰**：已經裝好 VS Code 的開發者 —— 直接用 Cline 更強。
+
+---
 
 以 Rust 從零建構的 AI 代理執行框架，不依賴任何第三方 AI SDK，直接實作多後端協議適配、原子化工具原語與容器隔離沙箱。
 
 「馭」是駕馭，「笈」是書箱——把模型與工具收進一只可攜的箱子裡，讓它聽話地幹活。
 
+## 快速開始（3 步）
+
+1. 到 [Releases](https://github.com/qbz6282-hub/rust-/releases/latest) 下載 `*-windows-x64.zip`（輕量版 3 MB，完整版 65 MB 含 Git Bash 與 arduino-cli）
+2. 解壓到任意資料夾，把 `config.example.json` 複製成 `config.json`
+3. 在 `config.json` 填入 `api_key`（或用 Ollama 指向 `http://localhost:11434`），雙擊 `coding_tools.exe`
+
+> 完整版解壓後自帶可攜 Git Bash 與 arduino-cli，連 Git 都不用另外裝。
+
 ## 核心特性
 
 - **後端分兩類**：`deepseek`、`coarena` 是為本專案調過的專屬後端（下拉選單標為「推薦」）；其餘全部走通用後端，只要在 `config.json` 的 `providers` 填 `base_url` + `api_key` + `model`，OpenRouter、Ollama、LM Studio、Groq、Together… 都是同一條路
 - **多模態**：Ctrl+V 直接貼上截圖、拖放圖片、系統原生選檔，圖片以 OpenAI 多模態格式送出
-- **五大原子工具**：`bash`、`read_file`、`write_file`、`web_search`、`fetch_url`，模型可自主呼叫並依錯誤回饋多輪自我修正（上限 5 步）
+- **六大原子工具**：`bash`、`read_file`、`write_file`、`edit_file`、`web_search`、`fetch_url`，模型可自主呼叫並依錯誤回饋多輪自我修正（上限 6 步）
+- **MCP 客戶端**：讀 `config.json` 的 `mcp_servers` 啟動任意 MCP 伺服器（stdio 傳輸），工具自動以 `mcp__<伺服器>__<工具>` 併入清單；自製約 350 行、不依賴官方 SDK，二進位幾乎不增體積
+- **精確編輯**：`edit_file` 用 `old_string` / `new_string` 取代片段，改大檔案不必重寫整份，省 token 且不易改壞未動到的部分
+- **上下文裁剪**：送出前估算字元量，超出 `context_budget_chars` 就從最舊的「整輪對話」開始丟，避免長對話爆窗（不會拆散 `tool_calls` 與其 `tool` 回覆）
+- **工具輸出截斷**：單次工具結果超過 `tool_output_chars` 就保留頭 2/3、尾 1/3，防止 `cargo build` 之類的長輸出撐爆上下文
 - **四種執行環境**：WSL+Podman、Windows+Podman、WSL 無容器、Windows 無容器（Git Bash），可在介面一鍵切換，工具描述會同步反映當前環境；四種差異收斂在 `執行環境` trait，加第五種不用改動執行流程
 - **三層縱深防禦**：路徑穿越阻斷、高風險指令黑名單、Podman 容器隔離（含 30 秒超時熔斷）
 - **依工具意圖動態掛載**：`read_file` 強制唯讀（`:ro`），寫入類工具才開放寫入

@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ling-3.0-tiny 架构详解</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1c1f23;
+    --muted: #5f6672;
+    --border: #e4e6ea;
+    --card: #f8f9fb;
+    --code-bg: #f3f4f7;
+    --accent: #2f6feb;
+    --accent-soft: #eaf1fe;
+    --green: #1a7f37;
+    --green-soft: #e9f6ed;
+    --amber: #8a5a00;
+    --amber-soft: #fdf4e3;
+    --red: #b42318;
+    --red-soft: #fdecea;
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --fg: #e4e6ea;
+      --muted: #98a0ac;
+      --border: #2a2e36;
+      --card: #161920;
+      --code-bg: #1a1e26;
+      --accent: #6ea8ff;
+      --accent-soft: #1a2436;
+      --green: #4ac26b;
+      --green-soft: #14251a;
+      --amber: #e0b054;
+      --amber-soft: #2a2113;
+      --red: #f97066;
+      --red-soft: #2a1614;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 48px;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 48px 32px 120px;
+  }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; gap: 0; padding: 24px 20px 80px; }
+    nav.toc { display: none; }
+  }
+  nav.toc { position: sticky; top: 48px; align-self: start; font-size: 13px; line-height: 2; }
+  nav.toc .toc-title { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
+  nav.toc a { display: block; color: var(--muted); text-decoration: none; padding: 2px 0 2px 10px; border-left: 2px solid var(--border); }
+  nav.toc a:hover { color: var(--accent); border-left-color: var(--accent); }
+
+  header.hero { margin-bottom: 48px; }
+  header.hero .kicker { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); margin-bottom: 12px; }
+  header.hero h1 { font-size: 31px; line-height: 1.3; font-weight: 600; margin: 0 0 14px; letter-spacing: -.01em; }
+  header.hero p.lede { font-size: 16px; color: var(--muted); margin: 0; max-width: 640px; }
+
+  section { margin-bottom: 60px; scroll-margin-top: 32px; }
+  h2 { font-size: 22px; font-weight: 600; margin: 0 0 8px; letter-spacing: -.01em; }
+  h2 .num { display: inline-block; min-width: 28px; color: var(--accent); font-variant-numeric: tabular-nums; }
+  h3 { font-size: 16px; font-weight: 600; margin: 30px 0 8px; }
+  h4 { font-size: 14px; font-weight: 600; margin: 18px 0 6px; color: var(--muted); }
+  p { margin: 0 0 14px; }
+  .section-intro { color: var(--muted); margin-bottom: 22px; max-width: 680px; }
+  strong { font-weight: 600; }
+  code { font-family: "SF Mono", "Cascadia Mono", Consolas, monospace; font-size: .88em; background: var(--code-bg); padding: 2px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; overflow-x: auto;
+        font-family: "SF Mono", "Cascadia Mono", Consolas, monospace; font-size: 12.5px; line-height: 1.7; margin: 0 0 18px; }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  pre .c { color: var(--muted); }
+  pre .k { color: var(--accent); }
+
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 22px; margin: 0 0 18px; }
+  .card h4 { margin-top: 0; color: var(--fg); font-size: 15px; }
+  .card p:last-child { margin-bottom: 0; }
+
+  .callout { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; padding: 14px 18px; margin: 0 0 18px; font-size: 14px; }
+  .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+  .callout.ok { border-left-color: var(--green); background: var(--green-soft); }
+  .callout.danger { border-left-color: var(--red); background: var(--red-soft); }
+  .callout p:last-child { margin-bottom: 0; }
+  .callout .label { display: block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 0 0 18px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-weight: 600; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  tbody tr:last-child td { border-bottom: none; }
+  td.mono, th.mono { font-family: "SF Mono", Consolas, monospace; font-size: 12.5px; }
+  td.num { font-variant-numeric: tabular-nums; }
+
+  .strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0 0 10px; }
+  .strip .cell { border-radius: 6px; padding: 8px 4px; text-align: center; font-family: "SF Mono", Consolas, monospace; font-size: 11.5px; border: 0.5px solid var(--border); }
+  .strip .cell .t { display: block; font-weight: 500; font-size: 12px; }
+  .strip .cell .s { display: block; font-size: 10.5px; margin-top: 2px; opacity: .75; }
+  .strip .kda { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .strip .mla { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+  .legend { display: flex; gap: 18px; font-size: 12px; color: var(--muted); margin-bottom: 22px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+  .flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 0 0 18px; }
+  .flow .step { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 12.5px; line-height: 1.45; flex: 0 1 auto; }
+  .flow .step b { display: block; font-weight: 600; font-size: 13px; }
+  .flow .step span { color: var(--muted); font-size: 11.5px; }
+  .flow .arrow { align-self: center; color: var(--muted); font-size: 14px; }
+
+  .pipe { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 18px; }
+  .pipe .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; margin-bottom: 10px; }
+  .pipe .row:last-child { margin-bottom: 0; }
+  .pipe .tag { font-family: "SF Mono", Consolas, monospace; font-size: 11.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; padding: 3px 8px; white-space: nowrap; }
+  .pipe .note { color: var(--muted); font-size: 12px; }
+
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; margin-bottom: 18px; }
+
+  ul, ol { margin: 0 0 16px; padding-left: 22px; }
+  li { margin-bottom: 6px; }
+  footer { border-top: 1px solid var(--border); padding-top: 24px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav class="toc">
+  <div class="toc-title">目录</div>
+  <a href="#spec">1 · 定位与规格</a>
+  <a href="#skeleton">2 · 24 层的骨架</a>
+  <a href="#kda">3 · 组件一：KDA</a>
+  <a href="#mla">4 · 组件二：Gated MLA</a>
+  <a href="#moe">5 · 组件三：MoE</a>
+  <a href="#why31">6 · 为什么是 3:1</a>
+  <a href="#journey">7 · 一个 token 的旅程</a>
+  <a href="#vram">8 · 显存账本</a>
+  <a href="#compare">9 · 横向对比</a>
+  <a href="#pitfalls">10 · 实现要点</a>
+  <a href="#cheat">11 · 速查表</a>
+</nav>
+
+<main>
+
+<header class="hero">
+  <div class="kicker">架构详解</div>
+  <h1>Ling-3.0-tiny<br>一个 3:1 混合架构的完整拆解</h1>
+  <p class="lede">
+    7.9B 总参数只激活 1.3B，24 层里 18 层用线性注意力、6 层用全注意力，前馈层全部是 128 选 8 的 MoE。
+    这份文档讲清楚它为什么这样设计、每个部件怎么工作、以及实现时容易踩的坑。
+  </p>
+</header>
+
+<section id="spec">
+  <h2><span class="num">1</span>定位与规格</h2>
+  <p class="section-intro">先建立一个整体印象：它不是「小号 Transformer」，而是一个为「本地部署 + 代码/智能体任务」专门设计过的混合架构。</p>
+
+  <table>
+    <tbody>
+      <tr><th>项目</th><th>数值</th><th>说明</th></tr>
+      <tr><td>总参数 / 激活参数</td><td class="mono num">7.9B / <strong>1.3B</strong></td><td>MoE，每 token 只走一小部分</td></tr>
+      <tr><td>层数</td><td class="mono num">24</td><td>18 层 KDA + 6 层 Gated MLA</td></tr>
+      <tr><td>隐层维度</td><td class="mono num">1536</td><td>每个 token 的向量长度</td></tr>
+      <tr><td>注意力头 / 每头维度</td><td class="mono num">16 / 128</td><td>投影后总维度 2048</td></tr>
+      <tr><td>路由专家</td><td class="mono num">128 选 8</td><td>另有 1 个共享专家，所有 token 必过</td></tr>
+      <tr><td>原生上下文</td><td class="mono num">131,072</td><td>RoPE θ = 6,000,000</td></tr>
+      <tr><td>词表</td><td class="mono num">157,184</td><td>BPE</td></tr>
+      <tr><td>精度 / 体积</td><td class="mono">BF16 15.4 GB · <strong>INT4 4.8 GB</strong></td><td>官方提供三种权重</td></tr>
+      <tr><td>许可</td><td class="mono">MIT</td><td>比 Apache 更宽松，几乎无限制</td></tr>
+      <tr><td>发布日期</td><td class="mono">2026-08</td><td>蚂蚁百灵（inclusionAI）</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <span class="label">一句话定位</span>
+    <p>用 <strong>4.8 GB</strong> 的显存，换一个<strong>代码能力超过 9B 稠密模型</strong>的本地模型。代价是知识面和数学推理弱于更大的模型。</p>
+  </div>
+</section>
+
+<section id="skeleton">
+  <h2><span class="num">2</span>24 层的骨架</h2>
+  <p class="section-intro">这是整个架构最核心的一张图 —— 记住这个排列，后面的内容都是它的展开。</p>
+
+  <div class="strip">
+    <div class="cell kda"><span class="t">L0</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L1</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L2</span><span class="s">KDA</span></div>
+    <div class="cell mla"><span class="t">L3</span><span class="s">MLA</span></div>
+
+    <div class="cell kda"><span class="t">L4</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L5</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L6</span><span class="s">KDA</span></div>
+    <div class="cell mla"><span class="t">L7</span><span class="s">MLA</span></div>
+
+    <div class="cell kda"><span class="t">L8</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L9</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L10</span><span class="s">KDA</span></div>
+    <div class="cell mla"><span class="t">L11</span><span class="s">MLA</span></div>
+
+    <div class="cell kda"><span class="t">L12</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L13</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L14</span><span class="s">KDA</span></div>
+    <div class="cell mla"><span class="t">L15</span><span class="s">MLA</span></div>
+
+    <div class="cell kda"><span class="t">L16</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L17</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L18</span><span class="s">KDA</span></div>
+    <div class="cell mla"><span class="t">L19</span><span class="s">MLA</span></div>
+
+    <div class="cell kda"><span class="t">L20</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L21</span><span class="s">KDA</span></div>
+    <div class="cell kda"><span class="t">L22</span><span class="s">KDA</span></div>
+    <div class="cell mla"><span class="t">L23</span><span class="s">MLA</span></div>
+  </div>
+
+  <div class="legend">
+    <span><i style="background: var(--accent)"></i>KDA 线性注意力（18 层，无 KV cache）</span>
+    <span><i style="background: var(--amber)"></i>Gated MLA 全注意力（6 层，有 KV cache）</span>
+  </div>
+
+  <p>注意这个排列的规律：<strong>每 4 层循环一次，第 4 层是 MLA</strong>。用代码表达就是一行：</p>
+
+  <pre><code><span class="c">// 判断第 idx 层是不是 MLA</span>
+(idx + 1) % 4 == 0        <span class="c">// idx = 3, 7, 11, 15, 19, 23</span></code></pre>
+
+  <h3>前馈层：只有第 0 层是稠密的</h3>
+  <p>24 个注意力层下面，挂的是 24 个前馈层，但它们的结构不同：</p>
+
+  <table>
+    <thead><tr><th>层</th><th>前馈类型</th><th>中间维度</th><th>参数占比</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">L0</td><td>稠密 MLP</td><td class="mono num">4608</td><td>小</td></tr>
+      <tr><td class="mono">L1 ~ L23</td><td>MoE（128 选 8 + 1 共享）</td><td class="mono num">512 / 专家</td><td><strong>绝大部分</strong></td></tr>
+    </tbody>
+  </table>
+
+  <p>所以「7.9B 总参数」里，绝大部分都在那 128 个专家身上；但每个 token 只走 8 个，所以激活只有 1.3B。</p>
+</section>
+
+<section id="kda">
+  <h2><span class="num">3</span>组件一：KDA 线性注意力</h2>
+  <p class="section-intro">18 层用它。名字叫 Kimi Delta Attention，核心是「用固定大小的记忆矩阵替代无限增长的 KV cache」。</p>
+
+  <h3>它维护的是什么</h3>
+  <p>不是「每个 token 一对 K/V」，而是<strong>每个头一个固定大小的矩阵</strong>：</p>
+
+  <pre><code>状态矩阵 state：形状 [batch, 16 头, 128, 128]
+                     ↑        ↑      ↑    ↑
+                     |        |    key维  value维
+                     |     注意力头数
+                   批次
+
+大小固定 —— 不管聊 100 字还是 100 万字，都是这么大。</code></pre>
+
+  <h3>每读一个 token，做四件事</h3>
+
+  <div class="flow">
+    <div class="step"><b>① 衰减</b><span>state × alpha</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>② 预测</b><span>用记忆猜 value</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>③ 修正</b><span>写入预测误差</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>④ 读出</b><span>用 query 取结果</span></div>
+  </div>
+
+  <pre><code>① s = state * alpha                    <span class="c">// 旧记忆慢慢淡去</span>
+② v_hat = sᵀ · k                       <span class="c">// 用记忆预测「这个 key 对应的 value」</span>
+③ state = s + β · k ⊗ (v - v_hat)      <span class="c">// 只把「还不知道的部分」写回去</span>
+④ o = stateᵀ · q                       <span class="c">// 用 query 从记忆里读</span></code></pre>
+
+  <p>这叫 <strong>delta 规则</strong>：已经记住的东西不用再记，只记新的。这也是 RWKV-7 用的同一套数学（generalized delta rule）。</p>
+
+  <div class="callout warn">
+    <span class="label">最容易踩的坑</span>
+    <p>第 ① 步的 <code>alpha</code> 有<strong>两条官方分支</strong>，公式完全不同。本模型的 <code>config.json</code> 里 <code>kda_safe_gate: true</code>，必须走这条：</p>
+    <pre style="margin:10px 0 0"><code>alpha = exp( lower_bound × sigmoid( exp(A_log) × (g + dt_bias) ) )</code></pre>
+    <p style="margin-top:10px">如果误用另一条 <code>-exp(A_log) × softplus(g + dt_bias)</code>，程序不会报错，只会<strong>输出流畅但答非所问的废话</strong>。这是我在移植时踩过的真实坑。</p>
+  </div>
+
+  <h3>三个配套小部件</h3>
+
+  <table>
+    <thead><tr><th>部件</th><th>作用</th><th>形状</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">CausalConv1d</td><td>对 Q/K/V 各做一次 4 长度的因果卷积，混合相邻 token 的信息（相当于给线性注意力补上「局部感知」）</td><td class="mono">权重 [2048, 1, 4]</td></tr>
+      <tr><td class="mono">A_log</td><td>每个头的衰减基准系数</td><td class="mono">[16]</td></tr>
+      <tr><td class="mono">dt_bias</td><td>衰减门控的偏置，逐维度</td><td class="mono">[2048]</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="mla">
+  <h2><span class="num">4</span>组件二：Gated MLA</h2>
+  <p class="section-intro">6 层用它。核心是「先把 K/V 压成 512 维再解压」，让 KV cache 只有纯 Transformer 的 1/6。</p>
+
+  <h3>压缩再解压</h3>
+
+  <div class="pipe">
+    <div class="row">
+      <span class="tag">查询 Q</span>
+      <span class="note">1536 → 256（压缩）→ 3072 = 16 头 × 192 维</span>
+    </div>
+    <div class="row">
+      <span class="tag">键值 KV</span>
+      <span class="note">1536 → 576（512 潜在 + 64 旋转）→ 4096 = 16 头 × 256 维</span>
+    </div>
+    <div class="row">
+      <span class="tag">KV cache</span>
+      <span class="note">只存中间那 512 维，不存解压后的 4096 维 → 省 6 倍</span>
+    </div>
+  </div>
+
+  <h3>Q/K 被拆成两半</h3>
+  <p>每个头的 192 维里，只有 64 维参与旋转位置编码：</p>
+
+  <table>
+    <thead><tr><th>部分</th><th>维度</th><th>是否旋转</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td class="mono">nope</td><td class="mono num">128</td><td>❌</td><td>走压缩路径，负责「内容匹配」</td></tr>
+      <tr><td class="mono">rope</td><td class="mono num">64</td><td>✅</td><td>注入位置信息，负责「谁在前谁在后」</td></tr>
+    </tbody>
+  </table>
+
+  <p>这个设计叫「部分旋转」（partial rotary），配置里对应 <code>partial_rotary_factor: 0.5</code>（对 head_dim 128 而言，64/128 = 0.5）。</p>
+
+  <h3>输出还有一道门控</h3>
+  <p>注意配置里 <code>gated_attention_proj_granularity_type: "head_wise"</code> —— 意味着输出门是<strong>每个头一个标量</strong>，不是每个元素一个：</p>
+
+  <pre><code>gate = sigmoid(g_proj(x))        <span class="c">// 形状 [batch, seq, 16]，每个头一个 0~1 的闸门</span>
+输出 = attn_output × gate        <span class="c">// 控制哪些头的输出能通过</span></code></pre>
+
+  <p>这也解释了为什么 <code>g_proj</code> 的权重形状是 <code>[16, 1536]</code> —— 输出只有 16 维，而不是 2048 维。</p>
+</section>
+
+<section id="moe">
+  <h2><span class="num">5</span>组件三：MoE 前馈</h2>
+  <p class="section-intro">23 层用它。一个 token 进来，从 128 个专家里挑 8 个，加上 1 个所有 token 都走的共享专家。</p>
+
+  <h3>路由的五步</h3>
+
+  <div class="flow">
+    <div class="step"><b>① 打分</b><span>sigmoid，不是 softmax</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>② 加偏置</b><span>只影响挑选</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>③ 选 4 组</b><span>128 分成 8 组</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>④ 选 8 个</b><span>从 64 个里挑</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>⑤ 归一化</b><span>× 2.5</span></div>
+  </div>
+
+  <h3>三个容易搞错的细节</h3>
+
+  <div class="grid2">
+    <div class="card">
+      <h4>① 用 sigmoid 不用 softmax</h4>
+      <p>因为每个专家是<strong>独立打分</strong>的，不需要让 128 个分数加起来等于 1。softmax 会让专家之间互相竞争，反而不利于负载均衡。</p>
+    </div>
+    <div class="card">
+      <h4>② 偏置只参与挑选，不参与加权</h4>
+      <p>挑选用「分数 + 偏置」，加权用「原始分数」。很多人会把两者混用，导致输出量级不对。</p>
+    </div>
+    <div class="card">
+      <h4>③ 先选组再选专家</h4>
+      <p>128 个专家先分成 8 组，取分数最高的 4 组（64 个），再从里面挑 8 个。这样显存访问更集中，GPU 上更快。</p>
+    </div>
+  </div>
+
+  <h3>共享专家：所有 token 的安全网</h3>
+  <pre><code>输出 = 共享专家(x) + Σ(选中的 8 个专家(x) × 各自权重)</code></pre>
+  <p>共享专家是<strong>稠密的</strong>（每个 token 都过），它保证「即使路由选错，模型也不会完全失效」。这是 DeepSeek-MoE 引入的设计，现在已经是标配。</p>
+</section>
+
+<section id="why31">
+  <h2><span class="num">6</span>为什么是 3:1</h2>
+  <p class="section-intro">这是整个架构最值得理解的设计决策。</p>
+
+  <h3>两种注意力各有致命缺点</h3>
+
+  <table>
+    <thead><tr><th></th><th>纯线性（全 KDA）</th><th>纯全注意力（全 MLA）</th></tr></thead>
+    <tbody>
+      <tr><td>显存</td><td>✅ 恒定</td><td>❌ 随长度线性增长</td></tr>
+      <tr><td>速度</td><td>✅ 每 token O(1)</td><td>❌ 每 token O(L)</td></tr>
+      <tr><td>精确检索</td><td>❌ 记忆是有损压缩</td><td>✅ 能精确回看任意位置</td></tr>
+      <tr><td>举例失败场景</td><td>十万字前的一个数字，可能记不准</td><td>十万字时 KV cache 爆显存</td></tr>
+    </tbody>
+  </table>
+
+  <h3>所以混合是唯一解</h3>
+  <p>用 <strong>75% 的线性层</strong>把显存和速度控制住，用 <strong>25% 的全注意力层</strong>保住精确检索能力。</p>
+
+  <div class="callout ok">
+    <span class="label">这不是 Ling 独有的选择</span>
+    <p>Qwen3.5-4B 也是 3:1（24 层 Gated DeltaNet + 8 层全注意力）；MiniMax-01 用的是 7:1 闪电注意力。2025-2026 年的新模型基本都在走这条路 —— <strong>纯线性省资源但记不准，纯注意力记得准但太贵，混合是唯一能同时要的解法。</strong></p>
+  </div>
+
+  <h3>代价：复杂度不再是纯线性</h3>
+  <p>准确地说，它的计算增长是 <code>18·O(L) + 6·O(L²)</code>：</p>
+
+  <table>
+    <thead><tr><th>阶段</th><th>18 层 KDA</th><th>6 层 MLA</th><th>整体感受</th></tr></thead>
+    <tbody>
+      <tr><td>Prefill（读 prompt）</td><td class="mono">O(L)</td><td class="mono">O(L²)</td><td>短文本像线性，长文本像平方</td></tr>
+      <tr><td>Decode（逐字生成）</td><td class="mono">O(1)</td><td class="mono">O(L)</td><td>近似线性</td></tr>
+    </tbody>
+  </table>
+
+  <p>但平方项只占 1/4，所以「斜率」只有纯 Transformer 的四分之一。</p>
+</section>
+
+<section id="journey">
+  <h2><span class="num">7</span>一个 token 的旅程</h2>
+  <p class="section-intro">把形状填进去，抽象的东西就变具体了。</p>
+
+  <table>
+    <thead><tr><th>阶段</th><th>形状</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>分词</td><td class="mono">文字 → [23]</td><td>23 个 token id</td></tr>
+      <tr><td>词嵌入</td><td class="mono">[23] → [1, 23, 1536]</td><td>每个 id 查表变成 1536 维向量</td></tr>
+      <tr><td>穿过 24 层</td><td class="mono">[1, 23, 1536] → 同形状</td><td>形状不变，数值被反复加工</td></tr>
+      <tr><td>取最后位置</td><td class="mono">[1, 23, 1536] → [1536]</td><td>只要第 23 个位置的输出</td></tr>
+      <tr><td>输出头</td><td class="mono">[1536] → [157184]</td><td>每个候选 token 一个分数</td></tr>
+      <tr><td>取最高</td><td class="mono">[157184] → 一个 id</td><td>贪心解码</td></tr>
+    </tbody>
+  </table>
+
+  <h3>单层内部的形状变化</h3>
+
+  <div class="pipe">
+    <div class="row"><span class="tag">输入</span><span class="note">[1, 23, 1536]</span></div>
+    <div class="row"><span class="tag">RMSNorm</span><span class="note">形状不变</span></div>
+    <div class="row"><span class="tag">QKV 投影</span><span class="note">[1, 23, 1536] → [1, 23, 2048]（KDA）或 3072（MLA）</span></div>
+    <div class="row"><span class="tag">拆头</span><span class="note">[1, 23, 2048] → [1, 23, 16, 128] → [1, 16, 23, 128]</span></div>
+    <div class="row"><span class="tag">注意力</span><span class="note">在 23 这个维度上做信息交换</span></div>
+    <div class="row"><span class="tag">合并 + 输出投影</span><span class="note">[1, 16, 23, 128] → [1, 23, 1536]</span></div>
+    <div class="row"><span class="tag">残差相加</span><span class="note">回到 [1, 23, 1536]</span></div>
+    <div class="row"><span class="tag">RMSNorm + FFN</span><span class="note">MoE：中间升到 512（每专家），再降回 1536</span></div>
+    <div class="row"><span class="tag">残差相加</span><span class="note">输出给下一层</span></div>
+  </div>
+
+  <p><strong>关键：形状从头到尾都是 [1, 23, 1536]。</strong>变的只是「里面的数值代表什么」—— 这正是 Transformer 类架构最反直觉的地方。</p>
+</section>
+
+<section id="vram">
+  <h2><span class="num">8</span>显存账本</h2>
+  <p class="section-intro">为什么 4.8 GB 能跑 131K 上下文？算一下就知道。</p>
+
+  <h3>权重（固定）</h3>
+  <table>
+    <thead><tr><th>部分</th><th>BF16</th><th>INT4</th></tr></thead>
+    <tbody>
+      <tr><td>24 层（注意力 + MoE）</td><td class="mono num">约 14.4 GB</td><td class="mono num">约 4.0 GB</td></tr>
+      <tr><td>词嵌入（157184 × 1536）</td><td class="mono num">约 0.5 GB</td><td class="mono num">约 0.5 GB</td></tr>
+      <tr><td>输出头</td><td class="mono num">约 0.5 GB</td><td class="mono num">约 0.3 GB</td></tr>
+      <tr><td><strong>合计</strong></td><td class="mono num"><strong>15.4 GB</strong></td><td class="mono num"><strong>4.8 GB</strong></td></tr>
+    </tbody>
+  </table>
+
+  <h3>KV cache（随长度增长）</h3>
+  <p>只有 6 层 MLA 有，而且每层压到 512 维：</p>
+
+  <pre><code>每 token 每层：16 头 × (192 + 128) 维 × 2 bytes ≈ 10 KB
+× 6 层 = 60 KB / token</code></pre>
+
+  <table>
+    <thead><tr><th>上下文长度</th><th>KV cache</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td class="mono num">1,000</td><td class="mono num">60 MB</td><td>可忽略</td></tr>
+      <tr><td class="mono num">8,192</td><td class="mono num">490 MB</td><td>开始有感</td></tr>
+      <tr><td class="mono num">32,768</td><td class="mono num">2 GB</td><td>明显变慢</td></tr>
+      <tr><td class="mono num">131,072</td><td class="mono num">8 GB</td><td>4.8 GB 权重之外还要 8 GB，装不下</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout danger">
+    <span class="label">所以「131K 上下文」是有前提的</span>
+    <p>官方说支持 131,072，那是<strong>架构上能算</strong>，不等于<strong>你的显卡装得下</strong>。8 GB 显卡上实际能跑到的长度大概在 3~4 万 token。想跑满需要更大显存，或者用 KV cache 量化。</p>
+  </div>
+</section>
+
+<section id="compare">
+  <h2><span class="num">9</span>横向对比</h2>
+  <p class="section-intro">和同尺寸、同定位的模型比，它的位置在哪里。</p>
+
+  <h3>规格对比</h3>
+  <table>
+    <thead><tr><th></th><th>Ling-3.0-tiny</th><th>Qwen3.5-4B</th><th>Qwen3.5-9B</th></tr></thead>
+    <tbody>
+      <tr><td>总参 / 激活</td><td class="mono">7.9B / 1.3B</td><td class="mono">4B 稠密</td><td class="mono">9B 稠密</td></tr>
+      <tr><td>注意力</td><td>18 KDA + 6 MLA</td><td>24 DeltaNet + 8 全注意力</td><td>稠密</td></tr>
+      <tr><td>模态</td><td><strong>纯文本</strong></td><td><strong>文本 + 图 + 视频</strong></td><td>文本 + 图</td></tr>
+      <tr><td>上下文</td><td class="mono num">131K</td><td class="mono num">262K（可扩 1M）</td><td class="mono num">262K</td></tr>
+      <tr><td>INT4 体积</td><td class="mono num">4.8 GB</td><td class="mono num">约 3 GB</td><td class="mono num">约 6 GB</td></tr>
+      <tr><td>许可</td><td class="mono">MIT</td><td class="mono">Apache 2.0</td><td class="mono">Apache 2.0</td></tr>
+    </tbody>
+  </table>
+
+  <h3>基座基准（base 对 base，同口径）</h3>
+  <table>
+    <thead><tr><th>基准</th><th>Ling-tiny</th><th>Ling-2.5-mini (16B)</th><th>Qwen3.5-9B</th></tr></thead>
+    <tbody>
+      <tr><td>HumanEval-Plus（代码）</td><td class="mono num"><strong>79.27</strong></td><td class="mono num">76.22</td><td class="mono num">52.44</td></tr>
+      <tr><td>BigCodeBench（代码）</td><td class="mono num"><strong>42.89</strong></td><td class="mono num">42.54</td><td class="mono num">29.39</td></tr>
+      <tr><td>LiveCodeBench（竞赛）</td><td class="mono num"><strong>24.23</strong></td><td class="mono num">22.91</td><td class="mono num">18.06</td></tr>
+      <tr><td>MATH500（数学）</td><td class="mono num">65.60</td><td class="mono num">68.40</td><td class="mono num">55.20</td></tr>
+      <tr><td>MMLU-Pro（知识）</td><td class="mono num">51.83</td><td class="mono num">49.89</td><td class="mono num"><strong>57.76</strong></td></tr>
+      <tr><td>LongBench（长文本）</td><td class="mono num">43.85</td><td class="mono num">—</td><td class="mono num"><strong>51.87</strong></td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn">
+    <span class="label">看这些数字时要注意</span>
+    <p>以上都是 <strong>base（基座）</strong>版本的分数，不是你在跑的 instruct 版。base 和 instruct 在 MMLU-Pro 这类基准上差距很大（base 不会按格式答题），所以<strong>不要拿这些数字直接和 Qwen 的 instruct 分数比</strong>。</p>
+  </div>
+
+  <h3>能力画像</h3>
+  <table>
+    <thead><tr><th>能力</th><th>相对位置</th></tr></thead>
+    <tbody>
+      <tr><td>代码</td><td><strong>碾压同尺寸，甚至大幅超过 9B 稠密</strong>（HumanEval-Plus 高 27 分）</td></tr>
+      <tr><td>数学</td><td>4B 之上、9B 之下</td></tr>
+      <tr><td>知识</td><td>4B 之上、9B 之下</td></tr>
+      <tr><td>长文本</td><td>明显强于 4B，弱于 9B</td></tr>
+      <tr><td>视觉</td><td><strong>完全没有</strong></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="pitfalls">
+  <h2><span class="num">10</span>实现要点</h2>
+  <p class="section-intro">如果你想自己实现或移植这个架构，这四条能帮你少走很多弯路。</p>
+
+  <div class="card">
+    <h4>① KDA 的衰减门有两条分支，选错不会报错</h4>
+    <p>见第 3 节的警告框。<code>kda_safe_gate: true</code> 时必须走 <code>lower_bound × sigmoid(...)</code>。用错的结果是「输出流畅但答非所问」—— 这种 bug 最难查，因为程序跑得动、数字也正常。</p>
+  </div>
+
+  <div class="card">
+    <h4>② Q 要乘 1/√head_dim</h4>
+    <p>官方 kernel 在 L2 归一化之后会对 q 乘以 <code>head_dim^-0.5</code>。少了这一步，注意力的数值量级会偏大 11 倍。虽然后面有 RMSNorm 会拉回来，但中间过程可能溢出。</p>
+  </div>
+
+  <div class="card">
+    <h4>③ 用 bf16，不要用 f16</h4>
+    <p>模型原生是 <code>bfloat16</code>。f16 的数值上限只有 65504，而 MoE 要把 8 个专家的输出乘 2.5 再相加，很容易溢出成 inf → NaN → 输出变成乱码。</p>
+  </div>
+
+  <div class="card">
+    <h4>④ 提示词必须带 BOS</h4>
+    <p>tokenizer 的 post_processor 是纯 ByteLevel，<strong>不会自动补 <code>&lt;|startoftext|&gt;</code></strong>。少这个 token，模型等于「没有开头」，输出会明显变差。</p>
+  </div>
+
+  <h3>对话模板</h3>
+  <pre><code>&lt;|startoftext|&gt;
+&lt;role&gt;SYSTEM&lt;/role&gt;detailed thinking off&lt;|role_end|&gt;
+&lt;role&gt;HUMAN&lt;/role&gt;{用户输入}&lt;|role_end|&gt;
+&lt;role&gt;ASSISTANT&lt;/role&gt;\n&lt;think&gt;&lt;/think&gt;</code></pre>
+
+  <p>关闭思考时，最后一行是「空的 think 对」；开启思考时改成单个 <code>&lt;think&gt;</code>，让模型先写推理过程再回答。</p>
+</section>
+
+<section id="cheat">
+  <h2><span class="num">11</span>速查表</h2>
+
+  <table>
+    <thead><tr><th>想查什么</th><th>答案</th></tr></thead>
+    <tbody>
+      <tr><td>总参数 / 激活</td><td class="mono">7.9B / 1.3B</td></tr>
+      <tr><td>MLA 在第几层</td><td class="mono">3, 7, 11, 15, 19, 23（每 4 层一次）</td></tr>
+      <tr><td>稠密层在第几层</td><td class="mono">只有 L0</td></tr>
+      <tr><td>专家数 / 激活数</td><td class="mono">128 / 8（另加 1 个共享）</td></tr>
+      <tr><td>隐层维度</td><td class="mono">1536</td></tr>
+      <tr><td>头数 / 每头维度</td><td class="mono">16 / 128</td></tr>
+      <tr><td>MLA 的 Q 压缩维度</td><td class="mono">256</td></tr>
+      <tr><td>MLA 的 KV 压缩维度</td><td class="mono">512</td></tr>
+      <tr><td>每头 QK 维度</td><td class="mono">192（128 不旋转 + 64 旋转）</td></tr>
+      <tr><td>KDA 卷积核长度</td><td class="mono">4</td></tr>
+      <tr><td>KDA 衰减下界</td><td class="mono">-5</td></tr>
+      <tr><td>词表大小</td><td class="mono">157,184</td></tr>
+      <tr><td>BOS / EOS</td><td class="mono">156891 / 156895</td></tr>
+      <tr><td>KV cache 每 token</td><td class="mono">约 60 KB</td></tr>
+      <tr><td>INT4 显存占用</td><td class="mono">4.8 GB</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout ok">
+    <span class="label">一句话总结</span>
+    <p>Ling-3.0-tiny 的设计逻辑是：<strong>用 75% 的线性注意力把成本压到能做本地部署，用 25% 的全注意力保住精确检索，再用 MoE 把「知识容量」和「计算量」解耦。</strong>三者叠加，才有「4.8 GB 显存、代码能力超过 9B」这个结果。</p>
+  </div>
+</section>
+
+<footer>
+  <p>对应模型：<code>inclusionAI/Ling-3.0-tiny</code> · 24 层 · 128 专家 · MIT 许可<br>
+  数据来源：官方模型卡、config.json、modeling_bailing_moe_v3.py</p>
+</footer>
+
+</main>
+</div>
+</body>
+</html>
