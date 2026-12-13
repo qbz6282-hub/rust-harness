@@ -7,6 +7,7 @@
     "text": "#d157ce"
   },
   "backend": "coarena",
+  "teaching_mode": "answer",
   "coarena": {
     "api_key": "",
     "base_url": "https://coarena.ai/api/v1",
