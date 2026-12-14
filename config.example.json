@@ -8,6 +8,7 @@
   },
   "backend": "coarena",
   "teaching_mode": "answer",
+  "context_mode": "auto",
   "coarena": {
     "api_key": "",
     "base_url": "https://coarena.ai/api/v1",

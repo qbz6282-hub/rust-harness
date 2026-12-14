@@ -589,10 +589,108 @@ fn 寫談資檔到(根: &std::path::Path, 會話: &會話) {
     let _ = std::fs::write(&路徑, 內容);
 }
 
+/// 對話紀錄的落地位置：<根目錄>/對話/<會話名>.json
+fn 對話檔路徑於(根: &std::path::Path, 名稱: &str) -> std::path::PathBuf {
+    根.join("對話").join(format!("{}.json", 談資檔名(名稱)))
+}
+
+fn 對話檔路徑(名稱: &str) -> std::path::PathBuf {
+    對話檔路徑於(std::path::Path::new(&adapter::證據路徑現值()), 名稱)
+}
+
+/// 是否把上下文交給模型自己管（config 的 context_mode = "model"）
+fn 模型管上下文() -> bool {
+    adapter::設定值("", "context_mode", "CONTEXT_MODE", "auto")
+        .trim()
+        .eq_ignore_ascii_case("model")
+}
+
+/// 對話轉成模型看得懂也能改的 JSON（只存文字，圖片比照 sessions.json 不存）
+#[allow(non_snake_case)]
+fn 對話轉JSON(會話: &會話) -> Vec<serde_json::Value> {
+    會話
+        .訊息
+        .iter()
+        .map(|m| {
+            let (role, content, tool_calls, tool_call_id) = m.拆存檔();
+            let mut 物 = serde_json::Map::new();
+            物.insert("role".into(), serde_json::json!(role));
+            if let Some(c) = content {
+                物.insert("content".into(), serde_json::json!(c));
+            }
+            if let Some(t) = tool_calls {
+                物.insert("tool_calls".into(), t);
+            }
+            if let Some(i) = tool_call_id {
+                物.insert("tool_call_id".into(), serde_json::json!(i));
+            }
+            serde_json::Value::Object(物)
+        })
+        .collect()
+}
+
+fn 寫對話檔到(根: &std::path::Path, 會話: &會話) {
+    let 路徑 = 對話檔路徑於(根, &會話.名稱);
+    if 會話.訊息.is_empty() {
+        let _ = std::fs::remove_file(&路徑);
+        return;
+    }
+    if let Some(父) = 路徑.parent() {
+        let _ = std::fs::create_dir_all(父);
+    }
+    if let Ok(文字) = serde_json::to_string_pretty(&對話轉JSON(會話)) {
+        let _ = std::fs::write(&路徑, 文字);
+    }
+}
+
+/// 從檔案讀回對話。
+///
+/// 回傳 `Some` 代表「檔案內容與記憶體不同」，呼叫端應採用；
+/// 回傳 `None` 代表檔案不存在、解析失敗、或與記憶體一致（不必覆蓋）。
+/// 解析失敗一律當作沒改過——模型把 JSON 改壞不該讓整場對話消失。
+fn 讀對話檔(根: &std::path::Path, 會話: &會話) -> Option<Vec<Message<'static>>> {
+    let 文字 = std::fs::read_to_string(對話檔路徑於(根, &會話.名稱)).ok()?;
+    let 資料: Vec<serde_json::Value> = serde_json::from_str(&文字).ok()?;
+    if 資料.is_empty() {
+        return None;
+    }
+    let mut 出: Vec<Message<'static>> = Vec::with_capacity(資料.len());
+    for 項 in &資料 {
+        let role = 項.get("role")?.as_str()?.to_string();
+        let content = 項
+            .get("content")
+            .and_then(|c| c.as_str())
+            .map(|c| c.to_string());
+        let tool_calls = 項.get("tool_calls").cloned();
+        let tool_call_id = 項
+            .get("tool_call_id")
+            .and_then(|i| i.as_str())
+            .map(|i| i.to_string());
+        出.push(Message::由存檔(role, content, tool_calls, tool_call_id));
+    }
+    // 與記憶體一致就不必覆蓋
+    if 出.len() == 會話.訊息.len()
+        && 出.iter().zip(會話.訊息.iter()).all(|(a, b)| {
+            let (ar, ac, _, _) = a.拆存檔();
+            let (br, bc, _, _) = b.拆存檔();
+            ar == br && ac == bc
+        })
+    {
+        return None;
+    }
+    Some(出)
+}
+
 fn 存會話(會話集: &[會話], 目前: usize) {
     // 談資一律落地成檔案（模型讀得到），不受 persist_sessions 影響
     for 會話 in 會話集 {
         寫談資檔(會話);
+    }
+    // 模型自主模式下，對話紀錄也同步成檔案，模型才能自己裁剪
+    if 模型管上下文() {
+        for 會話 in 會話集 {
+            寫對話檔到(std::path::Path::new(&adapter::證據路徑現值()), 會話);
+        }
     }
     if !是否持久化() {
         return;
@@ -696,7 +794,13 @@ fn 匯出會話(會話: &會話) -> String {
     出
 }
 
-fn 組裝系統提示詞(系統提示詞: &str, 談資: &str, 提示次數: usize) -> String {
+fn 組裝系統提示詞(
+    系統提示詞: &str,
+    談資: &str,
+    提示次數: usize,
+    會話名: &str,
+    模型管上下文: bool,
+) -> String {
     let 談資 = 談資.trim();
     let mut 出 = 系統提示詞.trim_end().to_string();
     if !談資.is_empty() {
@@ -705,6 +809,14 @@ fn 組裝系統提示詞(系統提示詞: &str, 談資: &str, 提示次數: usiz
     }
     if 提示次數 > 0 {
         出.push_str(&提示進度(提示次數));
+    }
+    if 模型管上下文 {
+        出.push_str(&format!(
+            "\n\n【上下文】這場對話同步在 /app/對話/{}.json。\
+             若上下文太長，你可以改寫該檔案——保留 role/content 結構，刪掉不需要的舊輪次或把長內容摘要成一段，\
+             下一輪就會生效。不需要動它時就別動。",
+            談資檔名(會話名)
+        ));
     }
     出
 }
@@ -817,8 +929,28 @@ async fn 處理指令(
         指令::對話(文字, 圖片) => {
             推送(回報送, ctx, 回報::勞形(true));
             let 會話 = &mut 會話集[*目前];
+            // 模型自主模式：先把模型可能改過的紀錄讀回來，再疊上這次的訊息
+            if 模型管上下文() {
+                let 根 = std::path::Path::new(&adapter::證據路徑現值()).to_path_buf();
+                if let Some(檔案訊息) = 讀對話檔(&根, 會話) {
+                    let 舊 = 會話.訊息.len();
+                    let 新 = 檔案訊息.len();
+                    會話.訊息 = 檔案訊息;
+                    推送(
+                        回報送,
+                        ctx,
+                        回報::一行(format!("[上下文] 已採用模型改寫的紀錄（{} → {} 則）", 舊, 新)),
+                    );
+                }
+            }
             let 上下文 = &mut 會話.訊息;
-            let 完整系統提示詞 = 組裝系統提示詞(系統提示詞, &會話.談資, 會話.提示次數);
+            let 完整系統提示詞 = 組裝系統提示詞(
+                系統提示詞,
+                &會話.談資,
+                會話.提示次數,
+                &會話.名稱,
+                模型管上下文(),
+            );
             if 圖片.is_empty() {
                 上下文.push(Message::起會("user", 文字));
             } else {
@@ -842,10 +974,13 @@ async fn 處理指令(
                     暫時
                 };
                 // 送出前裁剪：超過預算就丟最舊的整輪對話，避免上下文爆窗
-                let 預算: usize =
+                let 基礎預算: usize =
                     adapter::設定值("", "context_budget_chars", "CONTEXT_BUDGET_CHARS", "24000")
                         .parse()
                         .unwrap_or(24_000);
+                // 模型自主模式把預算放寬四倍：讓它有空間自己裁剪，
+                // 但保留上限，避免模型完全不管導致上下文爆掉
+                let 預算 = if 模型管上下文() { 基礎預算 * 4 } else { 基礎預算 };
                 let 丟棄 = crate::裁剪訊息(&mut 請求訊息, 預算);
                 if 丟棄 > 0 {
                     推送(
@@ -1064,6 +1199,7 @@ async fn 處理指令(
                 let 移除 = 會話集.remove(索引);
                 let 名稱 = 移除.名稱.clone();
                 let _ = std::fs::remove_file(談資路徑(&移除.名稱));
+                let _ = std::fs::remove_file(對話檔路徑(&移除.名稱));
                 if *目前 >= 會話集.len() {
                     *目前 = 會話集.len() - 1;
                 } else if *目前 > 索引 {
@@ -2342,6 +2478,43 @@ mod 測試 {
     use super::*;
 
     #[test]
+    fn 模型改寫紀錄會被採用() {
+        let 根 = std::env::temp_dir().join("yu4ji_對話檔測試");
+        let _ = std::fs::remove_dir_all(&根);
+        let mut 會話 = 會話::新("測試乙");
+        會話.訊息.push(Message::起會("user", "第一題"));
+        會話.訊息.push(Message::起會("assistant", "第一答"));
+        會話.訊息.push(Message::起會("user", "第二題"));
+        寫對話檔到(&根, &會話);
+        // 檔案剛寫完，內容與記憶體一致 → 不該採用
+        assert!(讀對話檔(&根, &會話).is_none());
+
+        // 模擬模型把前兩則摘要成一則
+        let 改過 = serde_json::json!([
+            {"role": "user", "content": "（前兩則摘要）第一題問了怎麼寫迴圈"},
+            {"role": "user", "content": "第二題"}
+        ]);
+        std::fs::write(對話檔路徑於(&根, "測試乙"), serde_json::to_string(&改過).unwrap()).unwrap();
+        let 採用 = 讀對話檔(&根, &會話).expect("改寫後應該被採用");
+        assert_eq!(採用.len(), 2);
+        assert!(採用[0].拆存檔().1.unwrap().contains("摘要"));
+        let _ = std::fs::remove_dir_all(&根);
+    }
+
+    #[test]
+    fn 壞掉的紀錄檔不會讓對話消失() {
+        let 根 = std::env::temp_dir().join("yu4ji_壞檔測試");
+        let _ = std::fs::remove_dir_all(&根);
+        let mut 會話 = 會話::新("測試丙");
+        會話.訊息.push(Message::起會("user", "你好"));
+        std::fs::create_dir_all(根.join("對話")).unwrap();
+        std::fs::write(對話檔路徑於(&根, "測試丙"), "{ 這不是合法 JSON").unwrap();
+        // 解析失敗要回 None，呼叫端就會保留記憶體裡的內容
+        assert!(讀對話檔(&根, &會話).is_none());
+        let _ = std::fs::remove_dir_all(&根);
+    }
+
+    #[test]
     fn 談資落地成檔案且清空後刪檔() {
         let 根 = std::env::temp_dir().join("yu4ji_談資測試");
         let _ = std::fs::remove_dir_all(&根);
@@ -2388,18 +2561,18 @@ mod 測試 {
     #[test]
     fn 提示次數會寫進系統提示詞() {
         // 前兩次仍要引導
-        let 兩次 = 組裝系統提示詞("你是助教", "", 2);
+        let 兩次 = 組裝系統提示詞("你是助教", "", 2, "甲", false);
         assert!(兩次.contains("用了 2 次提示"));
         assert!(兩次.contains("仍以引導為主"));
         assert!(!兩次.contains("已提供完整解法"));
 
         // 第三次是分水嶺：可以給完整解法，但必須留下標記
-        let 三次 = 組裝系統提示詞("你是助教", "", 3);
+        let 三次 = 組裝系統提示詞("你是助教", "", 3, "甲", false);
         assert!(三次.contains("用了 3 次提示"));
         assert!(三次.contains("【已提供完整解法】"));
 
         // 沒用過提示就不該有這段，否則答案模式會被污染
-        assert!(!組裝系統提示詞("你是助教", "", 0).contains("提示進度"));
+        assert!(!組裝系統提示詞("你是助教", "", 0, "甲", false).contains("提示進度"));
     }
 
     #[test]
@@ -2419,7 +2592,7 @@ mod 測試 {
 
     #[test]
     fn 談資以shared_memory標籤注入() {
-        let 結果 = 組裝系統提示詞("你是助手", "使用者偏好 Rust", 0);
+        let 結果 = 組裝系統提示詞("你是助手", "使用者偏好 Rust", 0, "甲", false);
         assert!(結果.contains("<shared_memory>"));
         assert!(結果.contains("</shared_memory>"));
         assert!(結果.contains("使用者偏好 Rust"));
@@ -2428,8 +2601,8 @@ mod 測試 {
 
     #[test]
     fn 空談資不注入標籤() {
-        assert_eq!(組裝系統提示詞("你是助手", "   ", 0), "你是助手");
-        assert_eq!(組裝系統提示詞("", "", 0), "");
+        assert_eq!(組裝系統提示詞("你是助手", "   ", 0, "甲", false), "你是助手");
+        assert_eq!(組裝系統提示詞("", "", 0, "甲", false), "");
     }
 
     #[test]
@@ -2444,7 +2617,7 @@ mod 測試 {
 
     #[test]
     fn 無系統提示詞時僅有談資() {
-        let 結果 = 組裝系統提示詞("", "背景脈絡", 0);
+        let 結果 = 組裝系統提示詞("", "背景脈絡", 0, "甲", false);
         assert!(結果.starts_with("<shared_memory>"));
         assert!(!結果.contains("\n\n<shared_memory>"));
     }
