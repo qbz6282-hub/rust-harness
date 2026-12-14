@@ -521,7 +521,79 @@ struct 會話存檔 {
     提示次數: usize,
 }
 
+const 天干: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+
+/// 未命名會話的預設名：甲、乙、丙…超過十個就接 甲2、乙2
+fn 天干名(序: usize) -> String {
+    let 字 = 天干[序 % 10];
+    let 輪 = 序 / 10;
+    if 輪 == 0 { 字.to_string() } else { format!("{}{}", 字, 輪 + 1) }
+}
+
+/// 挑一個還沒被用過的天干名，避免刪除後新增撞名
+fn 新天干名(已用: &[String]) -> String {
+    for i in 0.. {
+        let 候選 = 天干名(i);
+        if !已用.iter().any(|n| n == &候選) {
+            return 候選;
+        }
+    }
+    unreachable!("天干名無限生成，不會走到這裡")
+}
+
+/// 談資檔名：去掉 Windows 不接受的字元，並限長度
+fn 談資檔名(名稱: &str) -> String {
+    let 名 = 名稱.trim();
+    let 名 = if 名.is_empty() { 天干名(0) } else { 名.to_string() };
+    let 清: String = 名
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+        .collect();
+    let 截: String = 清.chars().take(40).collect();
+    if 截.trim().is_empty() { 天干名(0) } else { 截 }
+}
+
+/// 談資落地位置：<根目錄>/談資/<會話名>.md
+fn 談資路徑於(根: &std::path::Path, 名稱: &str) -> std::path::PathBuf {
+    根.join("談資").join(format!("{}.md", 談資檔名(名稱)))
+}
+
+/// 談資落地位置（以目前工作目錄為根）
+fn 談資路徑(名稱: &str) -> std::path::PathBuf {
+    談資路徑於(std::path::Path::new(&adapter::證據路徑現值()), 名稱)
+}
+
+/// 把談資寫成檔案，模型用 read_file 就讀得到。
+///
+/// 空談資不建檔（避免留一堆空檔案），既有的空檔順手刪掉。
+/// 檔案開頭加說明，讓模型知道這是唯讀的背景脈絡，不是叫它改的東西。
+fn 寫談資檔(會話: &會話) {
+    寫談資檔到(std::path::Path::new(&adapter::證據路徑現值()), 會話)
+}
+
+fn 寫談資檔到(根: &std::path::Path, 會話: &會話) {
+    let 路徑 = 談資路徑於(根, &會話.名稱);
+    if 會話.談資.trim().is_empty() {
+        let _ = std::fs::remove_file(&路徑);
+        return;
+    }
+    if let Some(父) = 路徑.parent() {
+        let _ = std::fs::create_dir_all(父);
+    }
+    let 內容 = format!(
+        "# 談資（共享記憶）\n\n\
+         > 這是使用者為本會話設定的背景脈絡，每次對話都會以 <shared_memory> 注入系統提示詞。\n\
+         > 目前唯讀：你可以讀取，但請勿修改——使用者才是這份內容的作者。\n\n---\n\n{}\n",
+        會話.談資.trim()
+    );
+    let _ = std::fs::write(&路徑, 內容);
+}
+
 fn 存會話(會話集: &[會話], 目前: usize) {
+    // 談資一律落地成檔案（模型讀得到），不受 persist_sessions 影響
+    for 會話 in 會話集 {
+        寫談資檔(會話);
+    }
     if !是否持久化() {
         return;
     }
@@ -973,7 +1045,8 @@ async fn 處理指令(
 
         指令::新會話(名稱) => {
             let 名稱 = if 名稱.trim().is_empty() {
-                format!("會話 {}", 會話集.len() + 1)
+                let 已用: Vec<String> = 會話集.iter().map(|s| s.名稱.clone()).collect();
+                新天干名(&已用)
             } else {
                 名稱.trim().to_string()
             };
@@ -988,7 +1061,9 @@ async fn 處理指令(
             if 會話集.len() <= 1 {
                 推送(回報送, ctx, 回報::一行("[會話] 至少需保留一個會話，無法刪除".into()));
             } else if 索引 < 會話集.len() {
-                let 名稱 = 會話集.remove(索引).名稱;
+                let 移除 = 會話集.remove(索引);
+                let 名稱 = 移除.名稱.clone();
+                let _ = std::fs::remove_file(談資路徑(&移除.名稱));
                 if *目前 >= 會話集.len() {
                     *目前 = 會話集.len() - 1;
                 } else if *目前 > 索引 {
@@ -2265,6 +2340,50 @@ pub fn 啟動() -> 結局<()> {
 #[cfg(test)]
 mod 測試 {
     use super::*;
+
+    #[test]
+    fn 談資落地成檔案且清空後刪檔() {
+        let 根 = std::env::temp_dir().join("yu4ji_談資測試");
+        let _ = std::fs::remove_dir_all(&根);
+        let mut 會話 = 會話::新("測試甲");
+        會話.談資 = "使用者偏好 Rust".to_string();
+
+        寫談資檔到(&根, &會話);
+        let 路 = 談資路徑於(&根, "測試甲");
+        assert!(路.exists(), "談資檔應該被建立");
+        let 內容 = std::fs::read_to_string(&路).unwrap();
+        assert!(內容.contains("使用者偏好 Rust"));
+        assert!(內容.contains("唯讀"), "要告訴模型別改這份檔案");
+        assert!(內容.contains("<shared_memory>"), "要說明注入方式");
+
+        // 清空談資 → 檔案該消失，不留空檔
+        會話.談資.clear();
+        寫談資檔到(&根, &會話);
+        assert!(!路.exists(), "空談資不該留下檔案");
+        let _ = std::fs::remove_dir_all(&根);
+    }
+
+    #[test]
+    fn 未命名會話用天干命名且不撞名() {
+        assert_eq!(天干名(0), "甲");
+        assert_eq!(天干名(1), "乙");
+        assert_eq!(天干名(9), "癸");
+        assert_eq!(天干名(10), "甲2");
+
+        // 刪掉「甲」之後再新增，不能又給「甲」
+        let 已用 = vec!["甲".to_string(), "丙".to_string()];
+        assert_eq!(新天干名(&已用), "乙");
+    }
+
+    #[test]
+    fn 談資檔名去掉非法字元並限長() {
+        assert_eq!(談資檔名("正常名稱"), "正常名稱");
+        assert_eq!(談資檔名("含/斜線:與*星號"), "含_斜線_與_星號");
+        assert_eq!(談資檔名("   "), "甲");
+        // 超過 40 字要截斷，否則 Windows 路徑會爆
+        let 長 = "字".repeat(60);
+        assert_eq!(談資檔名(&長).chars().count(), 40);
+    }
 
     #[test]
     fn 提示次數會寫進系統提示詞() {
