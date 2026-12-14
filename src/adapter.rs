@@ -924,6 +924,23 @@ pub fn 建立工具清單(種類: 後端種類) -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "update_memory",
+                "description": "把一段長期有用的資訊寫進本會話的共享記憶，下次對話還記得。適合記住使用者的偏好、專案結構、已經做過的決定。只會追加到你自己的段落，使用者寫的部分不會被動到。不要用它記錄一次性的內容或已經在程式碼裡的東西。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "content": {
+                            "type": "string",
+                            "description": "要記住的內容。一行一件事，條列式最好"
+                        }
+                    },
+                    "required": ["content"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "web_search",
                 "description": "上網搜尋最新技術文件、API 用法或即時資訊。",
                 "parameters": {
@@ -1764,6 +1781,11 @@ fn 截斷工具輸出(文: String) -> String {
 
 pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證據路徑: &str) -> String {
     let 參數: Value = serde_json::from_str(參數文字).unwrap_or(json!({}));
+
+    // update_memory 需要會話狀態，由 GUI 攔截處理；走到這裡代表是 CLI
+    if 名稱 == "update_memory" {
+        return "[記憶] 這個工具只在 GUI 會話中可用（CLI 沒有會話記憶）".to_string();
+    }
 
     // MCP 工具走獨立通道：名稱格式是 mcp__<伺服器>__<工具>
     if 名稱.starts_with("mcp__") {
@@ -3393,19 +3415,19 @@ mod 測試 {
         assert_eq!(後端種類::舊名轉供應商("lm-studio"), Some("lmstudio"));
         assert_eq!(後端種類::舊名轉供應商("deepseek"), None);
 
-        // 所有後端都有六個工具：bash / read_file / write_file / edit_file / web_search / fetch_url
+        // 所有後端都有七個工具：bash / read_file / write_file / edit_file / update_memory / web_search / fetch_url
         for 種類 in [後端種類::DeepSeek, 後端種類::Coarena, 後端種類::通用] {
             let 工具 = 建立工具清單(種類);
-            let 名稱: Vec<&str> = 工具[..6].iter().map(|t| t["function"]["name"].as_str().unwrap_or("")).collect();
-            assert_eq!(名稱, vec!["bash", "read_file", "write_file", "edit_file", "web_search", "fetch_url"]);
+            let 名稱: Vec<&str> = 工具[..7].iter().map(|t| t["function"]["name"].as_str().unwrap_or("")).collect();
+            assert_eq!(名稱, vec!["bash", "read_file", "write_file", "edit_file", "update_memory", "web_search", "fetch_url"]);
         }
         // DeepSeek 另有兩個服務端工具並存
         let ds工具 = 建立工具清單(後端種類::DeepSeek);
-        assert_eq!(ds工具.len(), 8);
+        assert_eq!(ds工具.len(), 9);
         assert!(ds工具.iter().any(|t| t["type"] == "deepseek_web_search"));
         assert!(ds工具.iter().any(|t| t["type"] == "deepseek_read_url"));
-        // 其他後端只有六個工具
-        assert_eq!(建立工具清單(後端種類::通用).len(), 6);
+        // 其他後端只有七個工具
+        assert_eq!(建立工具清單(後端種類::通用).len(), 7);
     }
 
     #[test]

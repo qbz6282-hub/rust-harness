@@ -481,11 +481,19 @@ struct 會話 {
     談資: String,
     /// 學生按過幾次「給我提示」。老師可據此判斷卡關程度，也是匯出紀錄的重點欄位。
     提示次數: usize,
+    /// 模型自己寫的長期記憶。與使用者的談資分開存放，模型只能追加、不能改使用者那段。
+    模型談資: String,
 }
 
 impl 會話 {
     fn 新(名稱: impl Into<String>) -> Self {
-        Self { 名稱: 名稱.into(), 訊息: Vec::new(), 談資: String::new(), 提示次數: 0 }
+        Self {
+            名稱: 名稱.into(),
+            訊息: Vec::new(),
+            談資: String::new(),
+            提示次數: 0,
+            模型談資: String::new(),
+        }
     }
 }
 
@@ -519,6 +527,8 @@ struct 會話存檔 {
     /// 舊的 sessions.json 沒有這個欄位，補預設值才讀得進來
     #[serde(default)]
     提示次數: usize,
+    #[serde(default)]
+    模型談資: String,
 }
 
 const 天干: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
@@ -572,8 +582,15 @@ fn 寫談資檔(會話: &會話) {
 }
 
 fn 寫談資檔到(根: &std::path::Path, 會話: &會話) {
-    let 路徑 = 談資路徑於(根, &會話.名稱);
-    if 會話.談資.trim().is_empty() {
+    寫談資內容到(根, &會話.名稱, &會話.談資, &會話.模型談資)
+}
+
+/// 低階版：只吃三個欄位，讓呼叫端在持有 `&mut 會話.訊息` 時仍能寫檔
+fn 寫談資內容到(根: &std::path::Path, 名稱: &str, 使用者: &str, 模型: &str) {
+    let 路徑 = 談資路徑於(根, 名稱);
+    let 使用者 = 使用者.trim();
+    let 模型 = 模型.trim();
+    if 使用者.is_empty() && 模型.is_empty() {
         let _ = std::fs::remove_file(&路徑);
         return;
     }
@@ -582,11 +599,76 @@ fn 寫談資檔到(根: &std::path::Path, 會話: &會話) {
     }
     let 內容 = format!(
         "# 談資（共享記憶）\n\n\
-         > 這是使用者為本會話設定的背景脈絡，每次對話都會以 <shared_memory> 注入系統提示詞。\n\
-         > 目前唯讀：你可以讀取，但請勿修改——使用者才是這份內容的作者。\n\n---\n\n{}\n",
-        會話.談資.trim()
+         > 這是本會話的背景脈絡，每次對話都會以 <shared_memory> 注入系統提示詞。\n\
+         > 「使用者」段落由使用者維護，模型不可修改；「模型」段落你可以用 update_memory 追加。\n\n\
+         ## 使用者\n\n{}\n\n## 模型\n\n{}\n",
+        if 使用者.is_empty() { "（尚未填寫）" } else { 使用者 },
+        if 模型.is_empty() { "（尚未記錄）" } else { 模型 }
     );
     let _ = std::fs::write(&路徑, 內容);
+}
+
+/// 把兩段記憶合成注入系統提示詞的內容。都空就回空字串（不注入）。
+fn 合併記憶(使用者: &str, 模型: &str) -> String {
+    let 使用者 = 使用者.trim();
+    let 模型 = 模型.trim();
+    if 使用者.is_empty() && 模型.is_empty() {
+        return String::new();
+    }
+    let mut 出 = String::new();
+    if !使用者.is_empty() {
+        出.push_str("## 使用者\n");
+        出.push_str(使用者);
+    }
+    if !模型.is_empty() {
+        if !出.is_empty() {
+            出.push_str("\n\n");
+        }
+        出.push_str("## 模型\n");
+        出.push_str(模型);
+    }
+    出
+}
+
+/// 處理模型呼叫 update_memory：只能追加到「模型」段落，碰不到使用者那段。
+fn 處理記憶更新(
+    根: &std::path::Path,
+    名稱: &str,
+    使用者談資: &str,
+    模型談資: &mut String,
+    參數: &str,
+) -> String {
+    let 參數: serde_json::Value = serde_json::from_str(參數).unwrap_or(serde_json::json!({}));
+    let 內容 = 參數
+        .get("content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .trim();
+    if 內容.is_empty() {
+        return "[記憶] content 是空的，沒有寫入。請放入要記住的事。".to_string();
+    }
+    for 段 in 內容.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !模型談資.is_empty() {
+            模型談資.push('\n');
+        }
+        模型談資.push_str("- ");
+        模型談資.push_str(段);
+    }
+    // 上限 4000 字元：超過就從最舊的行開始丟，避免模型把記憶寫爆
+    if 模型談資.chars().count() > 4000 {
+        let 尾: String = 模型談資
+            .chars()
+            .rev()
+            .take(4000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let 起 = 尾.find('\n').map(|i| i + 1).unwrap_or(0);
+        *模型談資 = 尾[起..].to_string();
+    }
+    寫談資內容到(根, 名稱, 使用者談資, 模型談資);
+    format!("[記憶] 已寫入「模型」段落，目前 {} 字", 模型談資.chars().count())
 }
 
 /// 對話紀錄的落地位置：<根目錄>/對話/<會話名>.json
@@ -707,6 +789,7 @@ fn 存會話(會話集: &[會話], 目前: usize) {
             談資: s.談資.clone(),
             目前: i == 目前,
             提示次數: s.提示次數,
+            模型談資: s.模型談資.clone(),
         })
         .collect();
     if let Ok(文字) = serde_json::to_string_pretty(&資料) {
@@ -738,6 +821,7 @@ fn 讀會話() -> Option<(Vec<會話>, usize)> {
                     .collect(),
                 談資: d.談資,
                 提示次數: d.提示次數,
+                模型談資: d.模型談資,
             }
         })
         .collect();
@@ -944,9 +1028,10 @@ async fn 處理指令(
                 }
             }
             let 上下文 = &mut 會話.訊息;
+            let 記憶 = 合併記憶(&會話.談資, &會話.模型談資);
             let 完整系統提示詞 = 組裝系統提示詞(
                 系統提示詞,
-                &會話.談資,
+                &記憶,
                 會話.提示次數,
                 &會話.名稱,
                 模型管上下文(),
@@ -1043,12 +1128,24 @@ async fn 處理指令(
                             ctx,
                             回報::一行(format!("[工具] {}", 工具.function.name)),
                         );
-                        let 執行結果 = adapter::執行工具(
-                            用戶,
-                            &工具.function.name,
-                            &工具.function.arguments,
-                            &adapter::證據路徑現值(),
-                        ).await;
+                        // update_memory 要動會話狀態，走不到 adapter 的無狀態通道
+                        let 執行結果 = if 工具.function.name == "update_memory" {
+                            處理記憶更新(
+                                std::path::Path::new(&adapter::證據路徑現值()),
+                                &會話.名稱,
+                                &會話.談資,
+                                &mut 會話.模型談資,
+                                &工具.function.arguments,
+                            )
+                        } else {
+                            adapter::執行工具(
+                                用戶,
+                                &工具.function.name,
+                                &工具.function.arguments,
+                                &adapter::證據路徑現值(),
+                            )
+                            .await
+                        };
                         推送(
                             回報送,
                             ctx,
@@ -2478,6 +2575,36 @@ mod 測試 {
     use super::*;
 
     #[test]
+    fn 記憶合併與模型追加() {
+        assert_eq!(合併記憶("", ""), "");
+        let 兩段 = 合併記憶("使用者說的", "模型記的");
+        assert!(兩段.contains("## 使用者"));
+        assert!(兩段.contains("## 模型"));
+        // 使用者段落必須排在模型之前，模型才不會把自己的話當成使用者指令
+        assert!(兩段.find("## 使用者").unwrap() < 兩段.find("## 模型").unwrap());
+        // 只有模型有內容時也要正常
+        assert!(合併記憶("", "只有模型").starts_with("## 模型"));
+
+        let 根 = std::env::temp_dir().join("yu4ji_記憶追加測試");
+        let _ = std::fs::remove_dir_all(&根);
+        let mut 模型 = String::new();
+        let 回 = 處理記憶更新(&根, "測試丁", "使用者的設定", &mut 模型, r#"{"content":"專案用 Rust\n偏好繁體中文"}"#);
+        assert!(回.contains("已寫入"));
+        // 一行一件事，自動加條列符號
+        assert!(模型.contains("- 專案用 Rust"));
+        assert!(模型.contains("- 偏好繁體中文"));
+        // 使用者那段不能被模型動到
+        let 檔 = std::fs::read_to_string(談資路徑於(&根, "測試丁")).unwrap();
+        assert!(檔.contains("使用者的設定"));
+        // 空 content 要拒絕，不能寫進空行
+        let 前 = 模型.clone();
+        let 拒 = 處理記憶更新(&根, "測試丁", "使用者的設定", &mut 模型, r#"{"content":"   "}"#);
+        assert!(拒.contains("沒有寫入"));
+        assert_eq!(模型, 前);
+        let _ = std::fs::remove_dir_all(&根);
+    }
+
+    #[test]
     fn 模型改寫紀錄會被採用() {
         let 根 = std::env::temp_dir().join("yu4ji_對話檔測試");
         let _ = std::fs::remove_dir_all(&根);
@@ -2526,7 +2653,10 @@ mod 測試 {
         assert!(路.exists(), "談資檔應該被建立");
         let 內容 = std::fs::read_to_string(&路).unwrap();
         assert!(內容.contains("使用者偏好 Rust"));
-        assert!(內容.contains("唯讀"), "要告訴模型別改這份檔案");
+        assert!(內容.contains("## 使用者"), "使用者段落要存在");
+        assert!(內容.contains("## 模型"), "模型段落要存在");
+        assert!(內容.contains("update_memory"), "要告訴模型怎麼寫自己的段落");
+        assert!(內容.contains("不可修改"), "使用者那段仍是唯讀");
         assert!(內容.contains("<shared_memory>"), "要說明注入方式");
 
         // 清空談資 → 檔案該消失，不留空檔
