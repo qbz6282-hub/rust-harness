@@ -406,6 +406,10 @@ enum 回報 {
     會話清單(Vec<String>, usize),
     /// 目前會話的提示使用次數
     提示次數(usize),
+    /// 狀態雜湊偵測觸發，強制切換教學模式（同步 GUI 下拉）
+    強制教學模式(教學模式),
+    /// 要求學生親手確認高風險操作
+    請求確認(String, String, Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>),
 }
 
 fn 推送(送: &Sender<回報>, 上下文: &egui::Context, 訊息: 回報) {
@@ -483,6 +487,10 @@ struct 會話 {
     提示次數: usize,
     /// 模型自己寫的長期記憶。與使用者的談資分開存放，模型只能追加、不能改使用者那段。
     模型談資: String,
+    /// 跨清空累計的提示次數（永久不歸零，匯出報告要看這個）
+    累計提示次數: usize,
+    /// 每次「清空對話」的時間紀錄（永久保留，匯出報告要看）
+    重置紀錄: Vec<String>,
 }
 
 impl 會話 {
@@ -493,6 +501,8 @@ impl 會話 {
             談資: String::new(),
             提示次數: 0,
             模型談資: String::new(),
+            累計提示次數: 0,
+            重置紀錄: Vec::new(),
         }
     }
 }
@@ -532,6 +542,10 @@ struct 會話存檔 {
     提示次數: usize,
     #[serde(default)]
     模型談資: String,
+    #[serde(default)]
+    累計提示次數: usize,
+    #[serde(default)]
+    重置紀錄: Vec<String>,
 }
 
 const 天干: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
@@ -806,6 +820,8 @@ fn 存會話(會話集: &[會話], 目前: usize) {
             目前: i == 目前,
             提示次數: s.提示次數,
             模型談資: s.模型談資.clone(),
+            累計提示次數: s.累計提示次數,
+            重置紀錄: s.重置紀錄.clone(),
         })
         .collect();
     if let Ok(文字) = serde_json::to_string_pretty(&資料) {
@@ -838,6 +854,8 @@ fn 讀會話() -> Option<(Vec<會話>, usize)> {
                 談資: d.談資,
                 提示次數: d.提示次數,
                 模型談資: d.模型談資,
+                累計提示次數: d.累計提示次數,
+                重置紀錄: d.重置紀錄,
             }
         })
         .collect();
@@ -852,6 +870,66 @@ fn 同步會話清單(回報送: &Sender<回報>, ctx: &egui::Context, 會話集
     ));
 }
 
+/// 穩定的狀態雜湊：同一個字串永遠得到同一個值，用來偵測「重複的動作／錯誤」
+fn 雜湊字串(文: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    文.hash(&mut h);
+    h.finish()
+}
+
+/// 粗略判斷工具結果是不是錯誤訊息（給狀態雜湊偵測用）
+fn 像錯誤(結果: &str) -> bool {
+    let 文 = 結果.trim();
+    if 文.is_empty() {
+        return false;
+    }
+    const 關鍵: [&str; 12] = [
+        "[阻斷]", "[攔截]", "[錯誤]", "[未知工具]", "[MCP 錯誤]", "失敗", "不存在", "未提供",
+        "error", "Error", "not found", "command not found",
+    ];
+    關鍵.iter().any(|k| 文.contains(k))
+}
+
+/// 高風險操作的人工確認：送請求給 GUI，阻塞等學生按下確認或取消。
+/// 逾時（120 秒）視為拒絕——寧可擋錯，不可放錯。
+fn 請求人工確認(
+    回報送: &Sender<回報>,
+    ctx: &egui::Context,
+    工具名: &str,
+    參數: &str,
+    原因: &str,
+) -> bool {
+    let 握把: Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)> =
+        Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new()));
+    let 摘要: String = format!("{} {}", 工具名, 參數).chars().take(300).collect();
+    推送(
+        回報送,
+        ctx,
+        回報::請求確認(摘要, 原因.to_string(), Arc::clone(&握把)),
+    );
+    let (鎖, 條件) = &*握把;
+    let 截止 = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut 值 = match 鎖.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    loop {
+        if let Some(決定) = *值 {
+            return 決定;
+        }
+        let 剩 = 截止.saturating_duration_since(std::time::Instant::now());
+        if 剩.is_zero() {
+            return false;
+        }
+        let (新, _) = match 條件.wait_timeout(值, 剩.min(std::time::Duration::from_millis(200))) {
+            Ok(r) => r,
+            Err(p) => p.into_inner(),
+        };
+        值 = 新;
+    }
+}
+
 /// 把會話導成 Markdown。
 ///
 /// 老師要看的不是「答案對不對」，是「過程長什麼樣」——
@@ -861,7 +939,13 @@ fn 匯出會話(會話: &會話) -> String {
     出.push_str(&format!("# 會話紀錄：{}\n\n", 會話.名稱));
     出.push_str(&format!("- 匯出日期：{}\n", adapter::日期字串()));
     出.push_str(&format!("- 匯出時間：{}\n", adapter::時間字串()));
-    出.push_str(&format!("- 提示使用次數：{}\n", 會話.提示次數));
+    出.push_str(&format!("- 提示使用次數（本輪）：{}\n", 會話.提示次數));
+    出.push_str(&format!("- 累計提示次數：{}\n", 會話.累計提示次數));
+    if 會話.重置紀錄.is_empty() {
+        出.push_str("- 重置紀錄：無\n");
+    } else {
+        出.push_str(&format!("- 重置紀錄（共 {} 次）：{}\n", 會話.重置紀錄.len(), 會話.重置紀錄.join("、")));
+    }
     出.push_str(&format!("- 訊息則數：{}\n\n---\n\n", 會話.訊息.len()));
     for (序, 訊息) in 會話.訊息.iter().enumerate() {
         let (角色, 內容, 工具, _) = 訊息.拆存檔();
@@ -1064,8 +1148,10 @@ async fn 處理指令(
             }
 
             let 利器 = 建立利器(適配器.種類());
+            // 狀態雜湊：同一個工具+參數、或同一段錯誤，出現第二次就中斷並切換提示模式
+            let mut 狀態雜湊: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
 
-            for 第幾步 in 0..=最大工具步數 {
+            '對話: for 第幾步 in 0..=最大工具步數 {
                 // 每次迴圈都重新從最新「上下文」組裝請求，模型才看得到上一步的工具結果
                 let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
                     上下文.clone()
@@ -1139,13 +1225,57 @@ async fn 處理指令(
                 {
                     上下文.push(模型訊息.clone().轉為永久所有權());
                     for 工具 in 工具集 {
+                        // 同一個工具、同一組參數出現第二次 → 模型在原地打轉，中斷重試
+                        let 呼叫鍵 = 雜湊字串(&format!("{}|{}", 工具.function.name, 工具.function.arguments));
+                        let 呼叫次數 = 狀態雜湊.entry(呼叫鍵).or_insert(0);
+                        *呼叫次數 += 1;
+                        if *呼叫次數 >= 2 {
+                            推送(
+                                回報送,
+                                ctx,
+                                回報::一行("[狀態] 偵測到重複的動作（同一工具與參數出現兩次），已中斷重試並強制切換為提示模式".into()),
+                            );
+                            adapter::設值("", "teaching_mode", "hint");
+                            推送(回報送, ctx, 回報::強制教學模式(教學模式::提示));
+                            break '對話;
+                        }
                         推送(
                             回報送,
                             ctx,
                             回報::一行(format!("[工具] {}", 工具.function.name)),
                         );
+                        // 高風險操作：必須學生親手確認（不依賴提示詞，防模型被說服或繞過）
+                        let 風險 = adapter::高風險原因(
+                            &工具.function.name,
+                            &工具.function.arguments,
+                            &adapter::證據路徑現值(),
+                        );
+                        let 放行 = match &風險 {
+                            Some(原因) => {
+                                let 允許 = 請求人工確認(
+                                    &回報送,
+                                    ctx,
+                                    &工具.function.name,
+                                    &工具.function.arguments,
+                                    原因,
+                                );
+                                推送(
+                                    回報送,
+                                    ctx,
+                                    回報::一行(if 允許 {
+                                        format!("[確認] 學生已按下確認：{}", 原因)
+                                    } else {
+                                        format!("[確認] 學生取消：{}", 原因)
+                                    }),
+                                );
+                                允許
+                            }
+                            None => true,
+                        };
                         // update_memory 要動會話狀態，走不到 adapter 的無狀態通道
-                        let 執行結果 = if 工具.function.name == "update_memory" {
+                        let 執行結果 = if !放行 {
+                            "[已取消] 學生沒有確認這項高風險操作，未執行".to_string()
+                        } else if 工具.function.name == "update_memory" {
                             處理記憶更新(
                                 std::path::Path::new(&adapter::證據路徑現值()),
                                 &會話.名稱,
@@ -1167,6 +1297,21 @@ async fn 處理指令(
                             ctx,
                             回報::一行(format!("[工具結果] {}", 執行結果.trim())),
                         );
+                        if 像錯誤(&執行結果) {
+                            let 錯鍵 = 雜湊字串(&執行結果);
+                            let 錯次數 = 狀態雜湊.entry(錯鍵).or_insert(0);
+                            *錯次數 += 1;
+                            if *錯次數 >= 2 {
+                                推送(
+                                    回報送,
+                                    ctx,
+                                    回報::一行("[狀態] 同樣的錯誤出現兩次，已中斷重試並強制切換為提示模式".into()),
+                                );
+                                adapter::設值("", "teaching_mode", "hint");
+                                推送(回報送, ctx, 回報::強制教學模式(教學模式::提示));
+                                break '對話;
+                            }
+                        }
                         上下文.push(Message {
                             role: Cow::Borrowed("tool"),
                             content: Some(Cow::Owned(執行結果)),
@@ -1342,8 +1487,10 @@ async fn 處理指令(
 
         指令::清空 => {
             let 筆數 = 會話集[*目前].訊息.len();
+            let 當時 = format!("{} {}", adapter::日期字串(), adapter::時間字串());
             會話集[*目前].訊息.clear();
             會話集[*目前].提示次數 = 0;
+            會話集[*目前].重置紀錄.push(當時);
             推送(回報送, ctx, 回報::提示次數(0));
             推送(
                 回報送,
@@ -1354,6 +1501,7 @@ async fn 處理指令(
         指令::記提示 => {
             let 會話 = &mut 會話集[*目前];
             會話.提示次數 += 1;
+            會話.累計提示次數 += 1;
             let 次數 = 會話.提示次數;
             推送(回報送, ctx, 回報::提示次數(次數));
             推送(
@@ -1421,6 +1569,8 @@ pub struct GuiApp {
     選定思考: 思考模式,
     /// 目前會話用掉的提示次數（由背景工作執行緒回報）
     提示次數: usize,
+    /// 等待學生確認的高風險操作：(操作說明, 原因, 結果握把)
+    待確認: Option<(String, String, Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>)>,
     模型輸入: String,
 
     系統提示詞: String,
@@ -1490,6 +1640,7 @@ impl GuiApp {
             選定教學: adapter::教學模式現值(),
             選定思考: adapter::思考模式現值(),
             提示次數: 0,
+            待確認: None,
             模型輸入: String::new(),
             系統提示詞: String::new(),
             顯示系統提示詞: false,
@@ -1604,6 +1755,10 @@ impl GuiApp {
                     self.目前會話 = 目前;
                 }
                 回報::提示次數(次數) => self.提示次數 = 次數,
+                回報::強制教學模式(模式) => self.選定教學 = 模式,
+                回報::請求確認(描述, 原因, 握把) => {
+                    self.待確認 = Some((描述, 原因, 握把));
+                }
             }
         }
     }
@@ -1972,6 +2127,37 @@ impl eframe::App for GuiApp {
                     );
                 });
             });
+
+        if let Some((描述, 原因, 握把)) = self.待確認.clone() {
+            let mut 決定: Option<bool> = None;
+            egui::Window::new("需要你親自確認")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.label(egui::RichText::new("模型要求執行高風險操作").strong());
+                    ui.label(format!("原因：{}", 原因));
+                    ui.add_space(4.0);
+                    ui.label("內容：");
+                    ui.label(egui::RichText::new(&描述).monospace().small());
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("確認執行").clicked() {
+                            決定 = Some(true);
+                        }
+                        if ui.button("取消").clicked() {
+                            決定 = Some(false);
+                        }
+                    });
+                });
+            if let Some(值) = 決定 {
+                if let Ok(mut g) = 握把.0.lock() {
+                    *g = Some(值);
+                }
+                握把.1.notify_all();
+                self.待確認 = None;
+            }
+        }
 
         egui::Window::new("談資（跨輪次對話摘要）")
             .open(&mut self.顯示談資窗)
@@ -2746,6 +2932,30 @@ mod 測試 {
     }
 
     #[test]
+    fn 像錯誤判斷與雜湊穩定() {
+        assert!(像錯誤("[攔截] 高風險指令（刪除根目錄）"));
+        assert!(像錯誤("bash: command not found"));
+        assert!(像錯誤("[write_file] 寫入失敗"));
+        assert!(!像錯誤("hello world"));
+        assert!(!像錯誤(""));
+        // 同字串必同雜湊、不同字串要不同（否則偵測會誤判）
+        assert_eq!(雜湊字串("abc"), 雜湊字串("abc"));
+        assert_ne!(雜湊字串("abc"), 雜湊字串("abd"));
+    }
+
+    #[test]
+    fn 匯出紀錄包含累計與重置() {
+        let mut 會話 = 會話::新("測試戊");
+        會話.提示次數 = 1;
+        會話.累計提示次數 = 5;
+        會話.重置紀錄 = vec!["2026-12-17 21:00".to_string()];
+        let 出 = 匯出會話(&會話);
+        assert!(出.contains("提示使用次數（本輪）：1"));
+        assert!(出.contains("累計提示次數：5"));
+        assert!(出.contains("重置紀錄（共 1 次）：2026-12-17 21:00"));
+    }
+
+    #[test]
     fn 提示次數會寫進系統提示詞() {
         // 前兩次仍要引導
         let 兩次 = 組裝系統提示詞("你是助教", "", 2, "甲", false);
@@ -2773,7 +2983,7 @@ mod 測試 {
         會話.訊息.push(Message::起會("assistant", "先想想邊界條件"));
         let 出 = 匯出會話(&會話);
         assert!(出.contains("# 會話紀錄：測試會話"));
-        assert!(出.contains("提示使用次數：2"));
+        assert!(出.contains("提示使用次數（本輪）：2"));
         assert!(出.contains("## 1. 使用者"));
         assert!(出.contains("怎麼寫迴圈"));
         assert!(出.contains("## 2. 助手"));

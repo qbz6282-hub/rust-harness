@@ -2056,6 +2056,79 @@ fn 檢查路徑穿越(路徑: &str) -> 結局<()> {
     Ok(())
 }
 
+/// 需要學生親手確認的高風險操作。回傳 `Some(原因)` 代表要彈窗。
+///
+/// 與 `檢查危險指令` 不同：那邊是直接擋（絕對禁止），這邊是「可以，但必須
+/// 由學生本人按下確認」——不依賴提示詞，所以模型就算被說服、或想用編碼／
+/// symlink 繞過，也會被這裡攔下來問人。
+pub fn 高風險原因(名稱: &str, 參數文字: &str, 證據路徑: &str) -> Option<String> {
+    let 參數: Value = serde_json::from_str(參數文字).unwrap_or(json!({}));
+    match 名稱 {
+        "bash" => {
+            let 指令 = 參數["command"].as_str().unwrap_or("");
+            let 低 = 指令.to_ascii_lowercase();
+            let 規則: [(&str, &str); 19] = [
+                ("rm ", "刪除檔案"),
+                ("rmdir", "刪除目錄"),
+                ("del ", "刪除檔案"),
+                ("erase ", "刪除檔案"),
+                ("remove-item", "刪除檔案"),
+                ("shred", "覆寫刪除"),
+                ("upload", "燒錄／上傳"),
+                ("avrdude", "燒錄韌體"),
+                ("esptool", "燒錄韌體"),
+                ("base64 -d", "編碼繞過"),
+                ("base64 --decode", "編碼繞過"),
+                ("xxd -r", "編碼繞過"),
+                ("| sh", "管線執行"),
+                ("| bash", "管線執行"),
+                ("|sh", "管線執行"),
+                ("|bash", "管線執行"),
+                ("eval ", "動態執行"),
+                ("ln -s", "建立符號連結"),
+                ("mklink", "建立符號連結"),
+            ];
+            for (關鍵, 理由) in 規則 {
+                if 低.contains(關鍵) {
+                    return Some(format!("{}（{}）", 理由, 關鍵.trim()));
+                }
+            }
+            None
+        }
+        "read_file" | "write_file" | "edit_file" => {
+            let 路徑 = 參數["path"].as_str().unwrap_or("");
+            if 路徑.trim().is_empty() {
+                return None;
+            }
+            let 淨 = 淨化容器路徑(路徑, 證據路徑);
+            let 根字串 = 轉為windows路徑(證據路徑);
+            let 根 = std::path::Path::new(&根字串);
+            let 全 = 根.join(&淨);
+            // 目標本身是 symlink
+            if let Ok(元) = std::fs::symlink_metadata(&全) {
+                if 元.file_type().is_symlink() {
+                    return Some(format!("目標是符號連結：{}", 路徑));
+                }
+            }
+            // 任何一層上層目錄是 symlink
+            let mut 父 = 全.parent();
+            while let Some(p) = 父 {
+                if p == 根 {
+                    break;
+                }
+                if let Ok(元) = std::fs::symlink_metadata(p) {
+                    if 元.file_type().is_symlink() {
+                        return Some(format!("上層目錄是符號連結：{}", 路徑));
+                    }
+                }
+                父 = p.parent();
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn 檢查危險指令(指令: &str) -> 結局<()> {
     let 低 = 指令.to_ascii_lowercase();
     let 黑名單 = [
@@ -3497,6 +3570,26 @@ mod 測試 {
         let 後 = 注入教學提示帶(體, 教學模式::答案).unwrap();
         // 完全沒動就該是同一塊記憶體，不必重新序列化
         assert_eq!(後.as_ptr(), 指標);
+    }
+
+    #[test]
+    fn 高風險操作判斷() {
+        // 刪除、燒錄、編碼繞過都要彈確認
+        for 指令 in [
+            r#"{"command":"rm -rf build"}"#,
+            r#"{"command":"arduino-cli upload -p COM3 Blink"}"#,
+            r#"{"command":"echo aGk= | base64 -d | sh"}"#,
+            r#"{"command":"del /f file.txt"}"#,
+            r#"{"command":"ln -s /etc/passwd x"}"#,
+        ] {
+            assert!(高風險原因("bash", 指令, "C:/tmp").is_some(), "應該要問：{}", 指令);
+        }
+        // 一般指令不該打擾學生
+        for 指令 in [r#"{"command":"ls -la"}"#, r#"{"command":"cargo build"}"#] {
+            assert!(高風險原因("bash", 指令, "C:/tmp").is_none(), "不該問：{}", 指令);
+        }
+        // 一般檔案操作不是高風險
+        assert!(高風險原因("write_file", r#"{"path":"src/main.rs","content":"x"}"#, "C:/tmp").is_none());
     }
 
     #[test]

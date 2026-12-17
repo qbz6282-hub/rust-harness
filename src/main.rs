@@ -622,12 +622,34 @@ async fn 命令列模式() -> 結局<()> {
 
                             for 工具 in 工具集 {
                                 println!("[系統] {} 請求執行工具: {}", 適配器.名稱(), 工具.function.name);
-                                let 執行結果 = adapter::執行工具(
-                                    &用戶,
+                                // 高風險操作：CLI 用終端機問，必須本人輸入 y 才放行
+                                let 放行 = match adapter::高風險原因(
                                     &工具.function.name,
                                     &工具.function.arguments,
                                     &證據路徑,
-                                ).await;
+                                ) {
+                                    Some(原因) => {
+                                        println!("[確認] 高風險操作：{}", 原因);
+                                        println!("       {} {}", 工具.function.name, 工具.function.arguments);
+                                        print!("       允許執行嗎？(y/N) ");
+                                        use std::io::Write;
+                                        let _ = std::io::stdout().flush();
+                                        let mut 答 = String::new();
+                                        let _ = std::io::stdin().read_line(&mut 答);
+                                        matches!(答.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "是")
+                                    }
+                                    None => true,
+                                };
+                                let 執行結果 = if 放行 {
+                                    adapter::執行工具(
+                                        &用戶,
+                                        &工具.function.name,
+                                        &工具.function.arguments,
+                                        &證據路徑,
+                                    ).await
+                                } else {
+                                    "[已取消] 使用者沒有確認這項高風險操作，未執行".to_string()
+                                };
                                 println!("[工具回報] {}", 執行結果.trim());
                                 let 工具回覆 = Message {
                                     role: Cow::Borrowed("tool"),
