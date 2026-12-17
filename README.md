@@ -333,6 +333,31 @@ podman build -t quanji-sandbox:latest -f sandbox.Dockerfile .
 
 代價是映像大不少（Rust 基底約 700 MB，再加 Python 約 150 MB），第一次拉取會久一點；好處是工具鏈齊全，不會再因為「這條指令剛好需要另一個語言」而失敗。
 
+## 思考模式
+
+讓模型先思考再回答。設定在 `config.json` 頂層，或 GUI 設定列的「思考」下拉、CLI 的 `思考` 指令：
+
+```json
+"thinking": "auto"
+```
+
+| 值 | 行為 |
+|---|---|
+| `auto`（預設） | 不送任何參數，沿用後端預設 |
+| `on` | 要求模型思考 |
+| `off` | 要求模型不要思考 |
+
+各後端的參數不同：
+
+| 後端 | 送的參數 |
+|---|---|
+| DeepSeek | `thinking: {"type": "enabled"｜"disabled"}`（官方格式） |
+| 其他 OpenAI 相容 | `enable_thinking: true｜false`，欄位名可用 `thinking_param` 覆寫（Ollama 可設 `think`） |
+
+思維鏈會以 `[思考]` 顯示在回答之前。
+
+> **注意**：DeepSeek 在請求帶 `tools` 時要求歷史輪的 `reasoning_content` 完整回傳，否則回 400。餛笈會把推理存在訊息與 `sessions.json` 裡，下一輪原樣送回；不帶 tools 時後端會忽略它。
+
 ## 教學模式
 
 教育場景的開關。預設的 `答案` 就是一般 AI 助手；切到 `提示` 或 `講解` 之後，模型被要求**不直接給程式碼**，而是引導學生自己動手——否則工具只會變成作業加速器。

@@ -428,6 +428,86 @@ pub fn 教學模式現值() -> 教學模式 {
     教學模式::解析(&名).unwrap_or(教學模式::答案)
 }
 
+/// 思考模式：決定要不要請模型先思考再回答。
+///
+/// - `自動`：不送任何參數，沿用後端預設（DeepSeek 預設就是開的）
+/// - `開`／`關`：依後端種類送對應的參數
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum 思考模式 {
+    自動,
+    開,
+    關,
+}
+
+impl 思考模式 {
+    pub fn 解析(名: &str) -> Option<Self> {
+        match 名.trim().to_ascii_lowercase().as_str() {
+            "auto" | "自動" | "" => Some(Self::自動),
+            "on" | "1" | "true" | "開" | "啟" | "啟用" => Some(Self::開),
+            "off" | "0" | "false" | "關" | "閉" | "停用" => Some(Self::關),
+            _ => None,
+        }
+    }
+
+    pub fn 名稱(self) -> &'static str {
+        match self {
+            Self::自動 => "自動",
+            Self::開 => "開",
+            Self::關 => "關",
+        }
+    }
+
+    pub fn 鍵(self) -> &'static str {
+        match self {
+            Self::自動 => "auto",
+            Self::開 => "on",
+            Self::關 => "off",
+        }
+    }
+
+    pub fn 選單() -> &'static str {
+        "auto | on | off"
+    }
+}
+
+/// 目前生效的思考模式（直接重讀 config.json，切換後下一個請求就生效）
+pub fn 思考模式現值() -> 思考模式 {
+    let 名 = std::fs::read_to_string(設定檔位置())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("thinking").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| std::env::var("THINKING_MODE").ok())
+        .unwrap_or_default();
+    思考模式::解析(&名).unwrap_or(思考模式::自動)
+}
+
+/// 依後端種類注入思考參數。
+///
+/// DeepSeek 官方格式是 `thinking: {"type": "enabled"|"disabled"}`；
+/// 其他 OpenAI 相容後端（Qwen、vLLM、Ollama 等）用布林參數，欄位名可用
+/// config 的 `thinking_param` 覆寫（預設 `enable_thinking`，Ollama 可設 `think`）。
+fn 注入思考參數(體: Vec<u8>, 種類: 後端種類) -> 結局<Vec<u8>> {
+    注入思考參數帶(體, 種類, 思考模式現值())
+}
+
+fn 注入思考參數帶(體: Vec<u8>, 種類: 後端種類, 模式: 思考模式) -> 結局<Vec<u8>> {
+    if 模式 == 思考模式::自動 {
+        return Ok(體);
+    }
+    let 開啟 = 模式 == 思考模式::開;
+    let mut 根: Value = serde_json::from_slice(&體)?;
+    match 種類 {
+        後端種類::DeepSeek => {
+            根["thinking"] = json!({ "type": if 開啟 { "enabled" } else { "disabled" } });
+        }
+        _ => {
+            let 欄位 = 設定值("", "thinking_param", "THINKING_PARAM", "enable_thinking");
+            根[欄位.trim()] = json!(開啟);
+        }
+    }
+    Ok(serde_json::to_vec(&根)?)
+}
+
 /// 把教學提示併進系統訊息。
 ///
 /// 放在傳輸層而不是各後端：GUI、CLI、所有後端一次覆蓋，適配器不必各自處理。
@@ -2972,6 +3052,7 @@ pub async fn 寄柬(
     // 工具開關在傳輸層統一守門：即使呼叫端傳了 tools，off/auto(false) 也不會送出去
     let 體 = 適配器.編碼請求(請求)?;
     let 體 = 注入教學提示(體)?;
+    let 體 = 注入思考參數(體, 適配器.種類())?;
     let 體 = if 適配器.送出工具() {
         體
     } else {
@@ -3016,28 +3097,46 @@ pub async fn 寄柬(
 }
 static 本機引擎行程: Mutex<Option<tokio::process::Child>> = Mutex::new(None);
 
-/// 判斷端點是否指向本機 8080 埠（只有選用自研本機引擎時才觸發喚醒，不浪費任何待機功耗）
-fn 是本機自研端點(端點: &str) -> bool {
-    (端點.contains("127.0.0.1") || 端點.contains("localhost")) && 端點.contains(":8080")
+/// 從端點 URL 解析出埠號，例如 `http://127.0.0.1:18080/v1` → `Some(18080)`。
+fn 端點埠號(端點: &str) -> Option<u16> {
+    let 主機段 = 端點.split("://").nth(1)?.split('/').next()?;
+    let (_, 埠) = 主機段.rsplit_once(':')?;
+    埠.parse().ok()
 }
 
-/// 透過 TCP 探測本機 8080 埠是否已開啟
-async fn 本機引擎已就緒() -> bool {
+/// 判斷端點是否指向「本機自研引擎」—— 主機是 localhost / 127.0.0.1，
+/// 且埠號等於設定值（`config.json` 的 `local_engine_port`，預設 18080）。
+///
+/// 只有符合時才觸發「背景喚醒 ling_server」，其他後端不會被誤啟動。
+fn 是本機自研端點(端點: &str) -> bool {
+    let 是本機主機 = 端點.contains("127.0.0.1") || 端點.contains("localhost");
+    if !是本機主機 {
+        return false;
+    }
+    let 預設埠: u16 = 設定值("", "local_engine_port", "LOCAL_ENGINE_PORT", "18080")
+        .parse()
+        .unwrap_or(18080);
+    matches!(端點埠號(端點), Some(p) if p == 預設埠)
+}
+
+/// 透過 TCP 探測本機引擎的埠是否已開啟
+async fn 本機引擎已就緒(埠: u16) -> bool {
     tokio::time::timeout(
         Duration::from_millis(200),
-        tokio::net::TcpStream::connect("127.0.0.1:8080"),
+        tokio::net::TcpStream::connect(("127.0.0.1", 埠)),
     )
     .await
     .map(|r| r.is_ok())
     .unwrap_or(false)
 }
 
-/// 若目前適配器指向本機 8080 埠且尚未啟動，則在 WSL2 背景無黑框喚醒 `ling_server`
+/// 若目前適配器指向本機引擎且尚未啟動，則在 WSL2 背景無黑框喚醒 `ling_server`
 pub async fn 確保本機引擎執行中(適配器: &dyn 後端適配器) -> Result<(), String> {
     if !是本機自研端點(適配器.端點()) {
         return Ok(());
     }
-    if 本機引擎已就緒().await {
+    let 埠 = 端點埠號(適配器.端點()).unwrap_or(18080);
+    if 本機引擎已就緒(埠).await {
         return Ok(());
     }
 
@@ -3049,8 +3148,10 @@ pub async fn 確保本機引擎執行中(適配器: &dyn 後端適配器) -> Res
         "~/ling_server/target/release/ling_server",
     );
 
+    // 把埠號透過 LING_PORT 傳給 WSL 裡的 ling_server（Windows 的環境變數不會自動帶進 WSL）
+    let 啟動指令 = format!("LING_PORT={} {}", 埠, 執行檔路徑);
     let mut 命令 = tokio::process::Command::new("wsl.exe");
-    命令.args(["-d", &distro, "--", "bash", "-c", &執行檔路徑])
+    命令.args(["-d", &distro, "--", "bash", "-c", &啟動指令])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -3072,12 +3173,12 @@ pub async fn 確保本機引擎執行中(適配器: &dyn 後端適配器) -> Res
     // 輪詢等待埠號就緒（最多等 15 秒，預留未來載入 4.5GB 模型權重的時間）
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        if 本機引擎已就緒().await {
+        if 本機引擎已就緒(埠).await {
             return Ok(());
         }
     }
 
-    Err("WSL2 本機推論引擎啟動逾時（15 秒內未監聽 8080 埠）".to_string())
+    Err(format!("WSL2 本機推論引擎啟動逾時（15 秒內未監聽 {} 埠）", 埠))
 }
 
 /// 關閉「馭笈」時呼叫：終止背景推論引擎並釋放 RTX 3050 顯存
@@ -3396,6 +3497,37 @@ mod 測試 {
         let 後 = 注入教學提示帶(體, 教學模式::答案).unwrap();
         // 完全沒動就該是同一塊記憶體，不必重新序列化
         assert_eq!(後.as_ptr(), 指標);
+    }
+
+    #[test]
+    fn 思考模式解析與注入() {
+        assert_eq!(思考模式::解析("on"), Some(思考模式::開));
+        assert_eq!(思考模式::解析("開"), Some(思考模式::開));
+        assert_eq!(思考模式::解析("off"), Some(思考模式::關));
+        assert_eq!(思考模式::解析("auto"), Some(思考模式::自動));
+        assert_eq!(思考模式::解析(""), Some(思考模式::自動));
+        assert_eq!(思考模式::解析("亂打"), None);
+
+        let 體 = serde_json::to_vec(&json!({
+            "model": "m", "messages": [{"role": "user", "content": "hi"}]
+        })).unwrap();
+
+        // 自動：完全不動位元組
+        let 自 = 注入思考參數帶(體.clone(), 後端種類::DeepSeek, 思考模式::自動).unwrap();
+        assert_eq!(自, 體);
+
+        // DeepSeek：官方格式 thinking.type
+        let 開 = 注入思考參數帶(體.clone(), 後端種類::DeepSeek, 思考模式::開).unwrap();
+        let 值: Value = serde_json::from_slice(&開).unwrap();
+        assert_eq!(值["thinking"]["type"], "enabled");
+        let 關 = 注入思考參數帶(體.clone(), 後端種類::DeepSeek, 思考模式::關).unwrap();
+        let 值: Value = serde_json::from_slice(&關).unwrap();
+        assert_eq!(值["thinking"]["type"], "disabled");
+
+        // 其他後端：布林參數
+        let 通 = 注入思考參數帶(體, 後端種類::通用, 思考模式::開).unwrap();
+        let 值: Value = serde_json::from_slice(&通).unwrap();
+        assert_eq!(值["enable_thinking"], true);
     }
 
     #[test]

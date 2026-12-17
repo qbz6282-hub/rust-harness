@@ -39,6 +39,10 @@ struct Message<'q> {
     /// 有圖時才改寫成 OpenAI 的多模態陣列。
     #[serde(skip)]
     圖片: Vec<String>,
+    /// 思考模式的思維鏈（`reasoning_content`）。
+    /// 要回傳給 API：DeepSeek 在帶 tools 時要求歷史輪的 reasoning_content 完整回傳，否則 400。
+    #[serde(rename = "reasoning_content", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) 推理: Option<Cow<'q, str>>,
 }
 
 /// 手寫 Serialize：只有「帶圖片」的訊息才需要陣列形式，
@@ -73,6 +77,9 @@ impl serde::Serialize for Message<'_> {
         if let Some(編號) = &self.tool_call_id {
             物件.serialize_entry("tool_call_id", 編號)?;
         }
+        if let Some(推理) = &self.推理 {
+            物件.serialize_entry("reasoning_content", 推理)?;
+        }
         物件.end()
     }
 }
@@ -85,6 +92,7 @@ impl<'q> Message<'q> {
             tool_calls: None,
             tool_call_id: None,
             圖片: Vec::new(),
+            推理: None,
         }
     }
 
@@ -96,6 +104,7 @@ impl<'q> Message<'q> {
             tool_calls: None,
             tool_call_id: None,
             圖片,
+            推理: None,
         }
     }
 
@@ -119,6 +128,7 @@ impl<'q> Message<'q> {
         content: Option<String>,
         tool_calls: Option<serde_json::Value>,
         tool_call_id: Option<String>,
+        推理: Option<String>,
     ) -> Message<'static> {
         Message {
             role: Cow::Owned(role),
@@ -126,6 +136,7 @@ impl<'q> Message<'q> {
             tool_calls: tool_calls.and_then(|v| serde_json::from_value(v).ok()),
             tool_call_id,
             圖片: Vec::new(),
+            推理: 推理.map(Cow::Owned),
         }
     }
 
@@ -138,6 +149,7 @@ impl<'q> Message<'q> {
             tool_calls: self.tool_calls,
             tool_call_id: self.tool_call_id,
             圖片: self.圖片,
+            推理: self.推理.map(|r| Cow::Owned(r.into_owned())),
         }
     }
 }
@@ -371,6 +383,21 @@ async fn 命令列模式() -> 結局<()> {
             println!("可用供應商：{}", if 清單.is_empty() { "（config.json 尚無 providers）".to_string() } else { 清單.join(" | ") });
             continue;
         }
+        if 提示詞 == "思考" {
+            let 現值 = adapter::思考模式現值();
+            println!("思考模式：{}（可用：{}）", 現值.名稱(), adapter::思考模式::選單());
+            continue;
+        }
+        if let Some(名) = 提示詞.strip_prefix("思考 ") {
+            match adapter::思考模式::解析(名) {
+                Some(模式) => {
+                    adapter::設值("", "thinking", 模式.鍵());
+                    println!("思考模式已切換為：{}", 模式.名稱());
+                }
+                None => eprintln!("未知思考模式 '{}'；可用：{}", 名.trim(), adapter::思考模式::選單()),
+            }
+            continue;
+        }
         if 提示詞 == "教學" {
             let 現值 = adapter::教學模式現值();
             println!("教學模式：{}（可用：{}）", 現值.名稱(), adapter::教學模式::選單());
@@ -547,7 +574,7 @@ async fn 命令列模式() -> 結局<()> {
 
             let 利器 = adapter::建立工具清單(適配器.種類());
             // 模型識別字由適配器決定；tools 一律先給，是否真的送出由傳輸層依工具策略把關
-            const 最大工具步數: usize = 6;
+            const 最大工具步數: usize = 13;
             for 第幾步 in 0..=最大工具步數 {
                 // 送出前先裁剪：每輪工具結果都往上下文塞東西，不裁遲早會爆窗
                 let 預算: usize =
@@ -608,6 +635,7 @@ async fn 命令列模式() -> 結局<()> {
                                     tool_calls: None,
                                     tool_call_id: Some(工具.id.clone()),
                                     圖片: Vec::new(),
+                                    推理: None,
                                 };
                                 上下文.push(工具回覆);
                             }
@@ -620,6 +648,10 @@ async fn 命令列模式() -> 結局<()> {
                             continue;
                         }
 
+                        // 思考模式的思維鏈：先印思考，再印正式回答
+                        if let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
+                            println!("[思考]\n{}", 推理.trim());
+                        }
                         if let Some(內容) = &模型訊息.content {
                             println!("模型:\n{}", 內容);
                         }

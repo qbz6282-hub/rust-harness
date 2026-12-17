@@ -8,6 +8,7 @@
   },
   "backend": "coarena",
   "teaching_mode": "answer",
+  "thinking": "auto",
   "context_mode": "auto",
   "coarena": {
     "api_key": "",
@@ -40,7 +41,7 @@
     },
     "ling_local": {
       "api_key": "",
-      "base_url": "http://127.0.0.1:8080/v1",
+      "base_url": "http://127.0.0.1:18080/v1",
       "model": "ling-3.0-tiny",
       "name": "Ling-3.0-tiny (WSL2 自研引擎)",
       "tools": "on"
@@ -88,6 +89,7 @@
   },
   "search_provider": "auto",
   "timeout_secs": 300,
+  "local_engine_port": 18080,
   "tool_output_chars": 15000,
   "context_budget_chars": 24000,
   "mcp_servers": {},

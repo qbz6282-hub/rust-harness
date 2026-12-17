@@ -152,10 +152,10 @@ fn 目前記憶體MB() -> String {
     }
 }
 
-use crate::adapter::{self, 後端種類, 後端適配器, 工具策略, 教學模式};
+use crate::adapter::{self, 後端種類, 後端適配器, 工具策略, 思考模式, 教學模式};
 use crate::{結局, 對話請求, 對話響應, Message, 讀取後端種類};
 
-const 最大工具步數: usize = 5;
+const 最大工具步數: usize = 12;
 
 /// 單張圖片的容量上限。超過多半是整頁截圖，base64 之後會把上下文撐爆，
 /// 也容易讓後端回 413。
@@ -278,9 +278,9 @@ impl Default for 外觀設定 {
         // 預設把純黑換成偏藍的深灰，長時間盯著比較不刺眼
         Self {
             背景: egui::Color32::from_rgb(0x12, 0x14, 0x1a),
-            面板: egui::Color32::from_rgb(0x1b, 0x1f, 0x27),
-            文字: egui::Color32::from_rgb(0xe6, 0xe8, 0xee),
-            強調: egui::Color32::from_rgb(0x4a, 0x9e, 0xff),
+            面板: egui::Color32::from_rgb(0x1b, 0x6f, 0x78),
+            文字: egui::Color32::from_rgb(0xc6, 0xe8, 0xee),
+            強調: egui::Color32::from_rgb(0x4a, 0x9e, 0x69),
             陰影: true,
         }
     }
@@ -516,6 +516,9 @@ struct 訊息存檔 {
     tool_calls: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<String>,
+    /// 思考模式的思維鏈。DeepSeek 帶 tools 時要求歷史輪完整回傳，所以必須存
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -706,6 +709,9 @@ fn 對話轉JSON(會話: &會話) -> Vec<serde_json::Value> {
             if let Some(i) = tool_call_id {
                 物.insert("tool_call_id".into(), serde_json::json!(i));
             }
+            if let Some(r) = m.推理.as_ref() {
+                物.insert("reasoning_content".into(), serde_json::json!(r.to_string()));
+            }
             serde_json::Value::Object(物)
         })
         .collect()
@@ -748,9 +754,13 @@ fn 讀對話檔(根: &std::path::Path, 會話: &會話) -> Option<Vec<Message<'s
             .get("tool_call_id")
             .and_then(|i| i.as_str())
             .map(|i| i.to_string());
-        出.push(Message::由存檔(role, content, tool_calls, tool_call_id));
+        let 推理 = 項
+            .get("reasoning_content")
+            .and_then(|r| r.as_str())
+            .map(|r| r.to_string());
+        出.push(Message::由存檔(role, content, tool_calls, tool_call_id, 推理));
     }
-    // 與記憶體一致就不必覆蓋
+    // 與記憶體一致，故不覆蓋
     if 出.len() == 會話.訊息.len()
         && 出.iter().zip(會話.訊息.iter()).all(|(a, b)| {
             let (ar, ac, _, _) = a.拆存檔();
@@ -784,7 +794,13 @@ fn 存會話(會話集: &[會話], 目前: usize) {
             名稱: s.名稱.clone(),
             訊息: s.訊息.iter().map(|m| {
                 let (role, content, tool_calls, tool_call_id) = m.拆存檔();
-                訊息存檔 { role, content, tool_calls, tool_call_id }
+                訊息存檔 {
+                    role,
+                    content,
+                    tool_calls,
+                    tool_call_id,
+                    reasoning_content: m.推理.as_ref().map(|r| r.to_string()),
+                }
             }).collect(),
             談資: s.談資.clone(),
             目前: i == 目前,
@@ -817,7 +833,7 @@ fn 讀會話() -> Option<(Vec<會話>, usize)> {
             會話 {
                 名稱: d.名稱,
                 訊息: d.訊息.into_iter()
-                    .map(|m| Message::由存檔(m.role, m.content, m.tool_calls, m.tool_call_id))
+                    .map(|m| Message::由存檔(m.role, m.content, m.tool_calls, m.tool_call_id, m.reasoning_content))
                     .collect(),
                 談資: d.談資,
                 提示次數: d.提示次數,
@@ -910,7 +926,7 @@ fn 組裝系統提示詞(
 /// 三次是分水嶺——前兩次仍要引導，第三次之後允許給完整解法，
 /// 但必須留下「【已提供完整解法】」的標記，老師才看得出這題是誰解的。
 fn 提示進度(次數: usize) -> String {
-    if 次數 >= 3 {
+    if 次數 >= 4 {
         format!(
             "\n\n【提示進度】學生已經用了 {} 次提示，明顯卡住。這次可以給出完整解法，\
              但必須在結尾單獨一行標註「【已提供完整解法】」，讓老師看得出來。",
@@ -997,7 +1013,7 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
         .expect("無法啟動背景工作執行緒");
 }
 
-/// 一則指令，便是一個完整的 agent 回合（可能含多次工具呼叫）。
+/// 一則指令，便是一個完整的 智能體 回合（可能含多次工具呼叫）。
 /// 邊運行邊回報，所以工具執行過程也能即時顯示在畫面上。
 async fn 處理指令(
     指令: 指令,
@@ -1157,6 +1173,7 @@ async fn 處理指令(
                             tool_calls: None,
                             tool_call_id: Some(工具.id.clone()),
                             圖片: Vec::new(),
+                            推理: None,
                         });
                     }
                     if 第幾步 == 最大工具步數 {
@@ -1170,6 +1187,10 @@ async fn 處理指令(
                     continue;
                 }
 
+                // 思考模式的思維鏈：先顯示，再顯示正式回答
+                if let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
+                    推送(回報送, ctx, 回報::一行(format!("[思考] {}", 推理.trim())));
+                }
                 match &模型訊息.content {
                     Some(內容) if !內容.is_empty() => {
                         推送(回報送, ctx, 回報::一行(format!("模型：{}", 內容)));
@@ -1397,6 +1418,7 @@ pub struct GuiApp {
     選定供應商: String,
     選定工具: 工具策略,
     選定教學: 教學模式,
+    選定思考: 思考模式,
     /// 目前會話用掉的提示次數（由背景工作執行緒回報）
     提示次數: usize,
     模型輸入: String,
@@ -1466,6 +1488,7 @@ impl GuiApp {
             選定供應商: adapter::設定值("", "generic_provider", "GENERIC_PROVIDER", ""),
             選定工具: 工具策略::自動,
             選定教學: adapter::教學模式現值(),
+            選定思考: adapter::思考模式現值(),
             提示次數: 0,
             模型輸入: String::new(),
             系統提示詞: String::new(),
@@ -1774,6 +1797,22 @@ impl eframe::App for GuiApp {
                     });
                 if self.選定教學 != 原教學 {
                     adapter::設值("", "teaching_mode", self.選定教學.鍵());
+                }
+
+                ui.separator();
+                // 思考模式也只影響請求參數，寫進 config 下個請求就生效
+                ui.label("思考");
+                let 原思考 = self.選定思考;
+                egui::ComboBox::from_id_salt("思考選單")
+                    .selected_text(self.選定思考.名稱())
+                    .width(64.0)
+                    .show_ui(ui, |ui| {
+                        for 模式 in [思考模式::自動, 思考模式::開, 思考模式::關] {
+                            ui.selectable_value(&mut self.選定思考, 模式, 模式.名稱());
+                        }
+                    });
+                if self.選定思考 != 原思考 {
+                    adapter::設值("", "thinking", self.選定思考.鍵());
                 }
 
                 ui.separator();
@@ -2689,6 +2728,24 @@ mod 測試 {
     }
 
     #[test]
+    fn 推理欄位會序列化並可還原() {
+        // 後端回傳 reasoning_content 時要能解析進 Message
+        let 原始 = r#"{"role":"assistant","content":"答案","reasoning_content":"我想想"}"#;
+        let 原: Message = serde_json::from_str(原始).unwrap();
+        assert_eq!(原.推理.as_deref(), Some("我想想"));
+
+        // 再送回去時要帶 reasoning_content（DeepSeek 帶 tools 時要求）
+        let 值 = serde_json::to_value(&原).unwrap();
+        assert_eq!(值["reasoning_content"], "我想想");
+        assert_eq!(值["content"], "答案");
+
+        // 沒有推理的訊息不該多出這個欄位，否則會污染一般請求
+        let 無 = Message::起會("user", "hi");
+        let 值2 = serde_json::to_value(&無).unwrap();
+        assert!(值2.get("reasoning_content").is_none());
+    }
+
+    #[test]
     fn 提示次數會寫進系統提示詞() {
         // 前兩次仍要引導
         let 兩次 = 組裝系統提示詞("你是助教", "", 2, "甲", false);
@@ -2696,10 +2753,13 @@ mod 測試 {
         assert!(兩次.contains("仍以引導為主"));
         assert!(!兩次.contains("已提供完整解法"));
 
-        // 第三次是分水嶺：可以給完整解法，但必須留下標記
+        // 第四次才是分水嶺（門檻已由 3 調為 4）：可以給完整解法，但必須留下標記
         let 三次 = 組裝系統提示詞("你是助教", "", 3, "甲", false);
         assert!(三次.contains("用了 3 次提示"));
-        assert!(三次.contains("【已提供完整解法】"));
+        assert!(!三次.contains("【已提供完整解法】"));
+        let 四次 = 組裝系統提示詞("你是助教", "", 4, "甲", false);
+        assert!(四次.contains("用了 4 次提示"));
+        assert!(四次.contains("【已提供完整解法】"));
 
         // 沒用過提示就不該有這段，否則答案模式會被污染
         assert!(!組裝系統提示詞("你是助教", "", 0, "甲", false).contains("提示進度"));
@@ -2739,7 +2799,7 @@ mod 測試 {
     fn 訊息存檔往返不遺失() {
         let 原 = Message::起會("user", "測試內容");
         let (r, c, t, i) = 原.拆存檔();
-        let 還原 = Message::由存檔(r, c, t, i);
+        let 還原 = Message::由存檔(r, c, t, i, None);
         let (r2, c2, _, _) = 還原.拆存檔();
         assert_eq!(r2, "user");
         assert_eq!(c2.as_deref(), Some("測試內容"));
