@@ -333,6 +333,37 @@ podman build -t quanji-sandbox:latest -f sandbox.Dockerfile .
 
 代價是映像大不少（Rust 基底約 700 MB，再加 Python 約 150 MB），第一次拉取會久一點；好處是工具鏈齊全，不會再因為「這條指令剛好需要另一個語言」而失敗。
 
+## 桌面整合與 SmartScreen
+
+發行版的 exe 是 **Windows 子系統（GUI）**，雙擊不會跳黑色主控台；圖示與版本資訊嵌在 exe 裡。
+
+- 從終端機加 `--cli` 啟動時會自動接回父主控台，`println!` 照常輸出
+- 視窗圖示來自 `assets/icon.png`；檔案圖示來自 `assets/icon.ico`（由 `app.rc` 經 `embed-resource` 嵌入）
+- 換圖示：替換 `assets/icon.ico` 與 `assets/icon.png` 後重編
+
+### 為什麼會跳「未知應用，請謹慎使用」
+
+SmartScreen 要**同時**滿足兩個條件才跳：
+
+1. 檔案帶有「來自網路」標記（Mark-of-the-Web）——從瀏覽器下載的 zip 解壓出來的 exe 都有
+2. 沒有可信任的簽章，或簽章／檔案沒有累積足夠的下載信譽
+
+自己在本機 `cargo build` 出來的 exe 沒有 MOTW，所以不會跳。
+
+### 解決方式
+
+| 方式 | 成本 | 效果 |
+|---|---|---|
+| 右鍵 zip → 內容 → 解除封鎖，再解壓 | 免費 | 解出來的檔案不帶 MOTW，不再跳 |
+| 使用者點「更多資訊 → 仍要執行」 | 免費 | 每次下載都要點一次 |
+| 累積下載量 | 免費 | 信譽慢慢建立 |
+| **Azure Trusted Signing（現名 Artifact Signing）** | 約 US$9.99/月 | 微軟 CA 簽章，Windows 認得發行者 |
+| OV 程式碼簽章憑證 | 約 US$200–400/年 | 有發行者名稱，信譽需累積 |
+| EV 憑證 | 約 US$300–500/年（硬體 token） | SmartScreen 立即信任 |
+| 上架 Microsoft Store（MSIX） | 開發者帳號 | 商店簽章，不跳警告 |
+
+**自簽憑證沒用**——SmartScreen 只認受信任根 CA 簽出的憑證。
+
 ## 思考模式
 
 讓模型先思考再回答。設定在 `config.json` 頂層，或 GUI 設定列的「思考」下拉、CLI 的 `思考` 指令：

@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod adapter;
 mod gui;
 mod mcp;
@@ -309,7 +311,60 @@ pub(crate) fn 裁剪訊息(訊息: &mut Vec<Message<'_>>, 預算字元: usize) -
 
 // ================= 進入點 =================
 
+/// 發行版是 windows 子系統（雙擊不會跳黑窗），從終端機加 --cli 啟動時
+/// 要接回父主控台，否則 println! 的輸出無處可去。
+#[cfg(all(windows, not(debug_assertions)))]
+fn 附加主控台() {
+    use std::ffi::c_void;
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const OPEN_EXISTING: u32 = 3;
+    unsafe {
+        unsafe extern "system" {
+            fn AttachConsole(dwProcessId: u32) -> i32;
+            fn SetStdHandle(nStdHandle: u32, hHandle: *mut c_void) -> i32;
+            fn CreateFileW(
+                lpFileName: *const u16,
+                dwDesiredAccess: u32,
+                dwShareMode: u32,
+                lpSecurityAttributes: *mut c_void,
+                dwCreationDisposition: u32,
+                dwFlagsAndAttributes: u32,
+                hTemplateFile: *mut c_void,
+            ) -> *mut c_void;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        let 名: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        let h = CreateFileW(
+            名.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if !h.is_null() && h != (-1isize) as *mut c_void {
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+            SetStdHandle(STD_ERROR_HANDLE, h);
+        }
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn 附加主控台() {}
+
 fn main() -> 結局<()> {
+    if std::env::args().any(|a| a == "--cli") {
+        附加主控台();
+    }
     // 舊版的 openrouter／ollama／lmstudio 設定要先搬進 providers，否則升級後第一次啟動會找不到後端。
     adapter::遷移舊後端();
     let 環境降級提示 = adapter::自動探測並降級環境();

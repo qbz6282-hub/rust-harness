@@ -1,0 +1,31 @@
+#pragma code_page(65001)
+
+1 ICON "assets\\icon.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,16,0,0
+PRODUCTVERSION 1,16,0,0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040404B0"
+        BEGIN
+            VALUE "CompanyName", "yu4ji2"
+            VALUE "FileDescription", "馭笈 — 多後端 AI 編程助手"
+            VALUE "FileVersion", "1.16.0"
+            VALUE "InternalName", "coding_tools"
+            VALUE "OriginalFilename", "coding_tools.exe"
+            VALUE "ProductName", "馭笈"
+            VALUE "ProductVersion", "1.16.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x404, 1200
+    END
+END

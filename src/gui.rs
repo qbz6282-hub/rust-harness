@@ -2778,11 +2778,27 @@ impl eframe::App for GuiApp {
 }
 
 /// 在`main()`呼叫eframe後，會接管主執行緒直至視窗關閉。
+/// 視窗圖示（標題列／工作列用）。檔案圖示由 app.rc 嵌入 exe，這裡是執行期用。
+fn 視窗圖示() -> Option<Arc<egui::IconData>> {
+    let 位元組 = include_bytes!("../assets/icon.png");
+    let 圖 = image::load_from_memory(位元組).ok()?.into_rgba8();
+    let (寬, 高) = 圖.dimensions();
+    Some(Arc::new(egui::IconData {
+        rgba: 圖.into_raw(),
+        width: 寬,
+        height: 高,
+    }))
+}
+
 pub fn 啟動() -> 結局<()> {
+    let mut 視口 = egui::ViewportBuilder::default()
+        .with_inner_size([960.0, 680.0])
+        .with_min_inner_size([640.0, 420.0]);
+    if let Some(圖示) = 視窗圖示() {
+        視口 = 視口.with_icon(圖示);
+    }
     let 選項 = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([640.0, 420.0]),
+        viewport: 視口,
         ..Default::default()
     };
 
