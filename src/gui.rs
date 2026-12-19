@@ -2346,10 +2346,10 @@ impl eframe::App for GuiApp {
                     let 編輯 = ui.add(
                         egui::TextEdit::singleline(&mut self.路徑輸入)
                             .desired_width(330.0)
-                            .hint_text("例：D:/專案/資料"),
+                            .hint_text("輸入路徑後按 Enter（例：D:/專案/資料）"),
                     );
-                    let 前往 = ui.button("探囊").clicked()
-                        || (編輯.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    // 「探囊」按鈕與 Enter 功能完全重複，已移除；改由提示文字告知可按 Enter
+                    let 前往 = 編輯.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if 前往 {
                         let 正規 = 正規目錄(&self.路徑輸入);
                         if std::path::Path::new(&正規).is_dir() {
