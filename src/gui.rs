@@ -1175,7 +1175,7 @@ async fn 處理指令(
                 let 丟棄 = crate::裁剪訊息(&mut 請求訊息, 預算);
                 if 丟棄 > 0 {
                     推送(
-                        &回報送,
+                        回報送,
                         ctx,
                         回報::一行(format!(
                             "[上下文] 已丟棄最舊的 {} 輪對話（超出預算 {} 字元）",
@@ -1257,7 +1257,7 @@ async fn 處理指令(
                         let 放行 = match &風險 {
                             Some(原因) => {
                                 let 允許 = 請求人工確認(
-                                    &回報送,
+                                    回報送,
                                     ctx,
                                     &工具.function.name,
                                     &工具.function.arguments,
@@ -1336,10 +1336,11 @@ async fn 處理指令(
                     continue;
                 }
 
-                // 思考模式的思維鏈：先顯示，再顯示正式回答
-                if let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
-                    推送(回報送, ctx, 回報::一行(format!("[思考] {}", 推理.trim())));
-                }
+                // 思考模式的思維鏈：先顯示，再顯示正式回答（可用「顯示思考」開關關掉）
+                if adapter::顯示思考()
+                    && let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
+                        推送(回報送, ctx, 回報::一行(format!("[思考] {}", 推理.trim())));
+                    }
                 match &模型訊息.content {
                     Some(內容) if !內容.is_empty() => {
                         推送(回報送, ctx, 回報::一行(format!("模型：{}", 內容)));
@@ -1571,6 +1572,8 @@ pub struct GuiApp {
     選定工具: 工具策略,
     選定教學: 教學模式,
     選定思考: 思考模式,
+    /// 是否顯示模型的思考內容（勾選後寫進 config，下個回覆生效）
+    顯示思考: bool,
     /// 目前會話用掉的提示次數（由背景工作執行緒回報）
     提示次數: usize,
     /// 等待學生確認的高風險操作：(操作說明, 原因, 結果握把)
@@ -1643,6 +1646,7 @@ impl GuiApp {
             選定工具: 工具策略::自動,
             選定教學: adapter::教學模式現值(),
             選定思考: adapter::思考模式現值(),
+            顯示思考: adapter::顯示思考(),
             提示次數: 0,
             待確認: None,
             模型輸入: String::new(),
@@ -1818,11 +1822,10 @@ impl eframe::App for GuiApp {
         let 按下貼上 = ctx.input(|i| {
             i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::V)
         });
-        if 按下貼上 && !self.忙碌 {
-            if let Some(圖) = 剪貼簿圖片(ctx) {
+        if 按下貼上 && !self.忙碌
+            && let Some(圖) = 剪貼簿圖片(ctx) {
                 self.加入圖片(Ok(圖));
             }
-        }
 
         // 拖放：資料夾 → 切工作目錄；圖片 → 附件
         for 檔 in ctx.input(|i| i.raw.dropped_files.clone()) {
@@ -1972,6 +1975,16 @@ impl eframe::App for GuiApp {
                     });
                 if self.選定思考 != 原思考 {
                     adapter::設值("", "thinking", self.選定思考.鍵());
+                }
+                let 原顯示思考 = self.顯示思考;
+                ui.checkbox(&mut self.顯示思考, "顯示")
+                    .on_hover_text("顯示／隱藏模型的思考內容（[思考] 那幾行）；不影響送給模型的內容");
+                if self.顯示思考 != 原顯示思考 {
+                    adapter::設值(
+                        "",
+                        "show_thinking",
+                        if self.顯示思考 { "true" } else { "false" },
+                    );
                 }
 
                 ui.separator();
@@ -2229,13 +2242,12 @@ impl eframe::App for GuiApp {
                         self.新會話名.clear();
                     }
                 });
-                if let Some(索引) = 待切換 {
-                    if 索引 != self.目前會話 {
+                if let Some(索引) = 待切換
+                    && 索引 != self.目前會話 {
                         self.目前會話 = 索引;
                         self.聊天記錄.clear();
                         let _ = self.指令送.send(指令::切換會話(索引));
                     }
-                }
                 if let Some(索引) = 待刪除 {
                     self.會話清單.remove(索引);
                     if self.目前會話 >= self.會話清單.len() && !self.會話清單.is_empty() {
@@ -2656,11 +2668,10 @@ impl eframe::App for GuiApp {
                             ui.add(標籤)
                         };
                         // 拖曳選取後放開 → 記住是哪一則、在哪裡彈出工具列
-                        if 回應.drag_stopped() {
-                            if let Some(位) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        if 回應.drag_stopped()
+                            && let Some(位) = ui.ctx().input(|i| i.pointer.interact_pos()) {
                                 新選取 = Some((序, 位));
                             }
-                        }
                         // 右鍵也能叫出同一組選項（不想拖曳時的替代路徑）
                         回應.context_menu(|ui| {
                             ui.label(egui::RichText::new("文字顏色").small().weak());

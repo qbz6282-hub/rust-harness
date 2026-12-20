@@ -8,3 +8,7 @@
 /output/
 /release/
 /build/
+
+# 本機設定備份（含金鑰，不可提交）
+*.bak
+config.json.bak

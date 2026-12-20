@@ -9,6 +9,7 @@
   "backend": "coarena",
   "teaching_mode": "answer",
   "thinking": "auto",
+  "show_thinking": true,
   "context_mode": "auto",
   "coarena": {
     "api_key": "",

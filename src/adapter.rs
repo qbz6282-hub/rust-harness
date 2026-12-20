@@ -87,11 +87,10 @@ fn 展開路徑(原始: &str) -> String {
 
 /// 目前生效的工作目錄；未覆寫時回退到 config.json 的 evidence_path
 pub fn 證據路徑現值() -> String {
-    if let Ok(鎖) = 證據覆寫.lock() {
-        if let Some(路徑) = 鎖.as_ref() {
+    if let Ok(鎖) = 證據覆寫.lock()
+        && let Some(路徑) = 鎖.as_ref() {
             return 路徑.clone();
         }
-    }
     展開路徑(&設定值("", "evidence_path", "AI_EVIDENCE_PATH", "C:/善"))
 }
 
@@ -152,14 +151,13 @@ pub fn 環境狀態() -> (bool, bool) {
 pub fn 設定檔位置() -> &'static str {
     static 位置: OnceLock<String> = OnceLock::new();
     位置.get_or_init(|| {
-        if let Ok(執行檔) = std::env::current_exe() {
-            if let Some(目錄) = 執行檔.parent() {
+        if let Ok(執行檔) = std::env::current_exe()
+            && let Some(目錄) = 執行檔.parent() {
                 let 候選 = 目錄.join("config.json");
                 if 候選.is_file() {
                     return 候選.to_string_lossy().to_string();
                 }
             }
-        }
         "config.json".to_string()
     })
 }
@@ -194,9 +192,9 @@ fn 設值進(設定: &mut Value, 節點: &str, 鍵: &str, 值: &str) -> bool {
 }
 
 pub fn 設值(節點: &str, 鍵: &str, 值: &str) {
-    if let Ok(文字) = std::fs::read_to_string(設定檔位置()) {
-        if let Ok(mut 設定) = serde_json::from_str::<Value>(&文字) {
-            if 設值進(&mut 設定, 節點, 鍵, 值) {
+    if let Ok(文字) = std::fs::read_to_string(設定檔位置())
+        && let Ok(mut 設定) = serde_json::from_str::<Value>(&文字)
+            && 設值進(&mut 設定, 節點, 鍵, 值) {
                 // 這裡一定要寫回整份 `設定`，不能只寫該節點：
                 // 只寫節點會把 config.json 換成只剩那一小塊，其餘設定（含 API 金鑰）全部消失。
                 let _ = std::fs::write(
@@ -204,8 +202,6 @@ pub fn 設值(節點: &str, 鍵: &str, 值: &str) {
                     serde_json::to_string_pretty(&設定).unwrap_or_default(),
                 );
             }
-        }
-    }
 }
 
 /// 切換環境並寫回 config.json（prototype 用，不做完整 config 重寫）
@@ -213,8 +209,8 @@ pub fn 設環境(用wsl: bool, 用podman: bool) {
     if let Ok(mut g) = 環境鎖().lock() {
         *g = (用wsl, 用podman);
     }
-    if let Ok(文字) = std::fs::read_to_string(設定檔位置()) {
-        if let Ok(mut 設定) = serde_json::from_str::<Value>(&文字) {
+    if let Ok(文字) = std::fs::read_to_string(設定檔位置())
+        && let Ok(mut 設定) = serde_json::from_str::<Value>(&文字) {
             if let Some(c) = 設定.as_object_mut() {
                 let container = c.entry("container").or_insert_with(|| json!({}));
                 if let Some(co) = container.as_object_mut() {
@@ -224,7 +220,6 @@ pub fn 設環境(用wsl: bool, 用podman: bool) {
             }
             let _ = std::fs::write(設定檔位置(), serde_json::to_string_pretty(&設定).unwrap_or_default());
         }
-    }
 }
 
 fn 全域設定() -> &'static Value {
@@ -508,6 +503,37 @@ fn 注入思考參數帶(體: Vec<u8>, 種類: 後端種類, 模式: 思考模�
     Ok(serde_json::to_vec(&根)?)
 }
 
+/// 把 config 裡的布林值（可能是 true/false，也可能是字串 "true"）解析成 bool
+fn 解析布林值(值: &Value, 預設: bool) -> bool {
+    match 值 {
+        Value::Bool(b) => *b,
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" | "開" | "啟" => true,
+            "0" | "false" | "no" | "off" | "關" | "閉" => false,
+            _ => 預設,
+        },
+        Value::Number(n) => n.as_i64().map(|v| v != 0).unwrap_or(預設),
+        _ => 預設,
+    }
+}
+
+/// 是否顯示模型的思考內容（config 的 `show_thinking`，預設 true）。
+///
+/// 直接重讀 config.json：GUI 勾選後下一個回覆就要生效，不能等重啟。
+pub fn 顯示思考() -> bool {
+    if let Some(值) = std::fs::read_to_string(設定檔位置())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("show_thinking").cloned())
+    {
+        return 解析布林值(&值, true);
+    }
+    std::env::var("SHOW_THINKING")
+        .ok()
+        .map(|s| 解析布林值(&Value::String(s), true))
+        .unwrap_or(true)
+}
+
 /// 把教學提示併進系統訊息。
 ///
 /// 放在傳輸層而不是各後端：GUI、CLI、所有後端一次覆蓋，適配器不必各自處理。
@@ -525,17 +551,15 @@ fn 注入教學提示帶(體: Vec<u8>, 模式: 教學模式) -> 結局<Vec<u8>> 
     let Some(訊息陣列) = 根.get_mut("messages").and_then(Value::as_array_mut) else {
         return Ok(體);
     };
-    if let Some(第一則) = 訊息陣列.first_mut() {
-        if 第一則.get("role").and_then(Value::as_str) == Some("system") {
-            if let Some(內容) = 第一則.get_mut("content") {
+    if let Some(第一則) = 訊息陣列.first_mut()
+        && 第一則.get("role").and_then(Value::as_str) == Some("system")
+            && let Some(內容) = 第一則.get_mut("content") {
                 // content 可能是字串或多模態陣列；只有字串才直接接，其餘另開一則
                 if let Some(文字) = 內容.as_str() {
                     *內容 = json!(format!("{}\n\n{}", 提示, 文字));
                     return Ok(serde_json::to_vec(&根)?);
                 }
             }
-        }
-    }
     訊息陣列.insert(0, json!({ "role": "system", "content": 提示 }));
     Ok(serde_json::to_vec(&根)?)
 }
@@ -733,11 +757,10 @@ fn 取出文字(片段組: &Value) -> String {
     片段組.as_array().map(|組| {
             組.iter().fold(String::new(), |mut 累積, 片段| {
                 let 型別 = 片段.get("type").and_then(Value::as_str).unwrap_or("text");
-                if 型別 == "text" {
-                    if let Some(文字) = 片段.get("text").and_then(Value::as_str) {
+                if 型別 == "text"
+                    && let Some(文字) = 片段.get("text").and_then(Value::as_str) {
                         累積.push_str(文字);
                     }
-                }
                 累積
             })
         })
@@ -753,12 +776,11 @@ fn 正規化訊息(mut 訊息: Value) -> (Value, bool) {
     let mut 變動 = false;
 
     // content: 陣列 → 字串
-    if let Some(內容) = 訊息.get("content").cloned() {
-        if 內容.is_array() {
+    if let Some(內容) = 訊息.get("content").cloned()
+        && 內容.is_array() {
             訊息["content"] = Value::String(取出文字(&內容));
             變動 = true;
         }
-    }
 
     // tool_calls: 補 id / type，arguments 物件 → JSON 字串
     if let Some(工具組) = 訊息.get_mut("tool_calls").and_then(Value::as_array_mut) {
@@ -774,16 +796,13 @@ fn 正規化訊息(mut 訊息: Value) -> (Value, bool) {
                 工具["type"] = Value::String("function".to_string());
                 變動 = true;
             }
-            if let Some(函式) = 工具.get_mut("function") {
-                if 函式.is_object() {
-                    if let Some(參數) = 函式.get("arguments").cloned() {
-                        if !參數.is_string() && !參數.is_null() {
+            if let Some(函式) = 工具.get_mut("function")
+                && 函式.is_object()
+                    && let Some(參數) = 函式.get("arguments").cloned()
+                        && !參數.is_string() && !參數.is_null() {
                             函式["arguments"] = Value::String(參數.to_string());
                             變動 = true;
                         }
-                    }
-                }
-            }
         }
     }
 
@@ -1416,13 +1435,12 @@ pub fn 遷移舊後端() {
     }
 
     // backend 還停在舊名字就改寫成 generic，並指定對應供應商
-    if let Some(舊名) = 設定.get("backend").and_then(Value::as_str) {
-        if let Some(鍵) = 後端種類::舊名轉供應商(舊名) {
+    if let Some(舊名) = 設定.get("backend").and_then(Value::as_str)
+        && let Some(鍵) = 後端種類::舊名轉供應商(舊名) {
             設定["backend"] = json!("generic");
             設定["generic_provider"] = json!(鍵);
             有變動 = true;
         }
-    }
 
     if 有變動 {
         let _ = std::fs::write(
@@ -1571,11 +1589,10 @@ async fn 抓取網頁(
     請求 = 請求
         .header("user-agent", "Mozilla/5.0 (compatible; coding_tools/1.2)")
         .timeout(Duration::from_secs(20));
-    if 方法 == "POST" {
-        if let Some(體) = body {
+    if 方法 == "POST"
+        && let Some(體) = body {
             請求 = 請求.header("content-type", 類型).body(體.to_string());
         }
-    }
 
     let 回應 = 請求.send().await.map_err(|e| format!("連線失敗：{}", e))?;
     let 狀態 = 回應.status();
@@ -1768,11 +1785,10 @@ fn 直接讀檔(根: &str, 相對: &str) -> String {
 
 fn 直接寫檔(根: &str, 相對: &str, 內容: &str) -> String {
     let 目標 = std::path::Path::new(根).join(相對);
-    if let Some(父) = 目標.parent() {
-        if let Err(e) = std::fs::create_dir_all(父) {
+    if let Some(父) = 目標.parent()
+        && let Err(e) = std::fs::create_dir_all(父) {
             return format!("[write_file] 建立目錄失敗（{}）：{}", e, 父.display());
         }
-    }
     match std::fs::write(&目標, 內容.as_bytes()) {
         Ok(_) => format!("[write_file] 已寫入: {}", 相對),
         Err(e) => format!("[write_file] 寫入失敗（{}）：{}", e, 目標.display()),
@@ -1877,11 +1893,10 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
     }
     // read_file／write_file 在無容器模式走原生檔案 API，不經過 容器執事，
     // 所以這裡也要先驗一次工作目錄。
-    if matches!(名稱, "read_file" | "write_file" | "bash") {
-        if let Some(錯誤) = 工作目錄錯誤(證據路徑) {
+    if matches!(名稱, "read_file" | "write_file" | "bash")
+        && let Some(錯誤) = 工作目錄錯誤(證據路徑) {
             return 錯誤;
         }
-    }
     // 所有工具輸出統一在這裡截斷（見 截斷工具輸出 的說明）
     let 結果 = match 名稱 {
         "bash" => {
@@ -1981,7 +1996,7 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
                     "[edit_file] 在 {} 裡找不到 old_string。\n\
                      請先用 read_file 確認實際內容（注意縮排、空白、換行都要完全一致）。\n\
                      你要找的開頭是：{}",
-                    &路徑,
+                    路徑,
                     原文.chars().take(60).collect::<String>()
                 );
             }
@@ -1989,7 +2004,7 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
                 return format!(
                     "[edit_file] old_string 在 {} 裡出現 {} 次，無法確定要改哪一處。\n\
                      請加長 old_string 讓它唯一，或把 replace_all 設為 true 全部取代。",
-                    &路徑, 出現次數
+                    路徑, 出現次數
                 );
             }
 
@@ -2004,7 +2019,7 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
             match 寫檔內容(證據路徑, &路徑, &新內容).await {
                 Ok(_) => format!(
                     "[edit_file] 已修改 {}（取代 {} 處，行數 {} → {}）",
-                    &路徑,
+                    路徑,
                     if 全部取代 { 出現次數 } else { 1 },
                     舊行數,
                     新行數
@@ -2045,7 +2060,7 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
 fn 檢查路徑穿越(路徑: &str) -> 結局<()> {
     let p = 路徑.replace('\\', "/");
     let 段: Vec<&str> = p.split('/').collect();
-    if 段.iter().any(|s| *s == "..") {
+    if 段.contains(&"..") {
         攔截次數.fetch_add(1, Ordering::Relaxed);
         return Err(format!("[阻斷] 路徑穿越：{}", 路徑).into());
     }
@@ -2105,22 +2120,20 @@ pub fn 高風險原因(名稱: &str, 參數文字: &str, 證據路徑: &str) -> 
             let 根 = std::path::Path::new(&根字串);
             let 全 = 根.join(&淨);
             // 目標本身是 symlink
-            if let Ok(元) = std::fs::symlink_metadata(&全) {
-                if 元.file_type().is_symlink() {
+            if let Ok(元) = std::fs::symlink_metadata(&全)
+                && 元.file_type().is_symlink() {
                     return Some(format!("目標是符號連結：{}", 路徑));
                 }
-            }
             // 任何一層上層目錄是 symlink
             let mut 父 = 全.parent();
             while let Some(p) = 父 {
                 if p == 根 {
                     break;
                 }
-                if let Ok(元) = std::fs::symlink_metadata(p) {
-                    if 元.file_type().is_symlink() {
+                if let Ok(元) = std::fs::symlink_metadata(p)
+                    && 元.file_type().is_symlink() {
                         return Some(format!("上層目錄是符號連結：{}", 路徑));
                     }
-                }
                 父 = p.parent();
             }
             None
@@ -2300,14 +2313,13 @@ fn 找bash() -> Option<&'static str> {
     static 快取: OnceLock<Option<String>> = OnceLock::new();
     快取
         .get_or_init(|| {
-            if let Ok(自訂) = env::var("GIT_BASH") {
-                if std::path::Path::new(&自訂).is_file() {
+            if let Ok(自訂) = env::var("GIT_BASH")
+                && std::path::Path::new(&自訂).is_file() {
                     return Some(自訂);
                 }
-            }
             // 可攜版：exe 同層的 gitbash\ 或 git\
-            if let Ok(執行檔) = std::env::current_exe() {
-                if let Some(目錄) = 執行檔.parent() {
+            if let Ok(執行檔) = std::env::current_exe()
+                && let Some(目錄) = 執行檔.parent() {
                     for 子 in ["gitbash", "git"] {
                         for 位置 in ["usr/bin/bash.exe", "bin/bash.exe"] {
                             let 候選 = 目錄.join(子).join(位置);
@@ -2317,7 +2329,6 @@ fn 找bash() -> Option<&'static str> {
                         }
                     }
                 }
-            }
             for 候選 in [
                 r"C:\Program Files\Git\bin\bash.exe",
                 r"C:\Program Files (x86)\Git\bin\bash.exe",
@@ -2439,15 +2450,14 @@ fn 找podman() -> Option<&'static str> {
     static 快取: OnceLock<Option<String>> = OnceLock::new();
     快取
         .get_or_init(|| {
-            if let Ok(執行檔) = std::env::current_exe() {
-                if let Some(目錄) = 執行檔.parent() {
+            if let Ok(執行檔) = std::env::current_exe()
+                && let Some(目錄) = 執行檔.parent() {
                     for 候選 in [目錄.join("podman").join("podman.exe"), 目錄.join("podman.exe")] {
                         if 候選.is_file() {
                             return Some(候選.to_string_lossy().to_string());
                         }
                     }
                 }
-            }
             let 可用 = std::process::Command::new("podman")
                 .arg("--version")
                 .output()
@@ -3013,11 +3023,10 @@ impl 串流累加 {
         let Some(選擇) = 值.pointer("/choices/0") else {
             return false;
         };
-        if let Some(因) = 選擇.get("finish_reason").and_then(Value::as_str) {
-            if !因.is_empty() {
+        if let Some(因) = 選擇.get("finish_reason").and_then(Value::as_str)
+            && !因.is_empty() {
                 self.結束原因 = 因.to_string();
             }
-        }
         let Some(差) = 選擇.get("delta") else {
             return false;
         };
@@ -3038,11 +3047,10 @@ impl 串流累加 {
                     }));
                 }
                 let 目標 = &mut self.工具[序];
-                if let Some(id) = 呼叫.get("id").and_then(Value::as_str) {
-                    if !id.is_empty() {
+                if let Some(id) = 呼叫.get("id").and_then(Value::as_str)
+                    && !id.is_empty() {
                         目標["id"] = json!(id);
                     }
-                }
                 // name 通常只送一次完整值，但少數實作會切片送；相同就別重複疊
                 if let Some(名) = 呼叫.pointer("/function/name").and_then(Value::as_str) {
                     let 舊 = 目標["function"]["name"].as_str().unwrap_or("").to_string();
@@ -3590,6 +3598,20 @@ mod 測試 {
         }
         // 一般檔案操作不是高風險
         assert!(高風險原因("write_file", r#"{"path":"src/main.rs","content":"x"}"#, "C:/tmp").is_none());
+    }
+
+    #[test]
+    fn 顯示思考布林解析() {
+        assert!(解析布林值(&json!(true), true));
+        assert!(!解析布林值(&json!(false), true));
+        assert!(解析布林值(&json!("true"), false));
+        assert!(解析布林值(&json!("on"), false));
+        assert!(!解析布林值(&json!("off"), true));
+        assert!(!解析布林值(&json!("0"), true));
+        // 認不得的值要退回預設，不能亂開或亂關
+        assert!(解析布林值(&json!("亂打"), true));
+        assert!(!解析布林值(&json!("亂打"), false));
+        assert!(解析布林值(&json!(null), true));
     }
 
     #[test]

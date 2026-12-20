@@ -385,7 +385,7 @@ SmartScreen 要**同時**滿足兩個條件才跳：
 | DeepSeek | `thinking: {"type": "enabled"｜"disabled"}`（官方格式） |
 | 其他 OpenAI 相容 | `enable_thinking: true｜false`，欄位名可用 `thinking_param` 覆寫（Ollama 可設 `think`） |
 
-思維鏈會以 `[思考]` 顯示在回答之前。
+思維鏈會以 `[思考]` 顯示在回答之前。不想看的話，GUI 設定列「思考」下拉旁的「顯示」勾選框可以關掉（寫入 `show_thinking`，下一個回覆生效，不影響送給模型的內容）。
 
 > **注意**：DeepSeek 在請求帶 `tools` 時要求歷史輪的 `reasoning_content` 完整回傳，否則回 400。餛笈會把推理存在訊息與 `sessions.json` 裡，下一輪原樣送回；不帶 tools 時後端會忽略它。
 

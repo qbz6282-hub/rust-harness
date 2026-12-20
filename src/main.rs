@@ -60,11 +60,10 @@ impl serde::Serialize for Message<'_> {
             }
         } else {
             let mut 片段: Vec<Value> = Vec::with_capacity(self.圖片.len() + 1);
-            if let Some(內容) = &self.content {
-                if !內容.trim().is_empty() {
+            if let Some(內容) = &self.content
+                && !內容.trim().is_empty() {
                     片段.push(serde_json::json!({ "type": "text", "text": 內容 }));
                 }
-            }
             for 網址 in &self.圖片 {
                 片段.push(serde_json::json!({
                     "type": "image_url",
@@ -725,10 +724,11 @@ async fn 命令列模式() -> 結局<()> {
                             continue;
                         }
 
-                        // 思考模式的思維鏈：先印思考，再印正式回答
-                        if let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
-                            println!("[思考]\n{}", 推理.trim());
-                        }
+                        // 思考模式的思維鏈：先印思考，再印正式回答（可用「顯示思考」開關關掉）
+                        if adapter::顯示思考()
+                            && let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
+                                println!("[思考]\n{}", 推理.trim());
+                            }
                         if let Some(內容) = &模型訊息.content {
                             println!("模型:\n{}", 內容);
                         }
