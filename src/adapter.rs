@@ -315,7 +315,42 @@ match self{
     }
 
     pub fn 選單() -> &'static str {
-        "deepseek | coarena | generic"
+        "deepseek | coarena | generic:<供應商>"
+    }
+
+    pub fn 鍵(self) -> &'static str {
+        match self {
+            Self::DeepSeek => "deepseek",
+            Self::Coarena => "coarena",
+            Self::通用 => "generic",
+        }
+    }
+}
+
+/// 把 `backend` 設定的字串解析成（後端種類, 通用供應商鍵）。
+///
+/// 新格式：`deepseek`｜`coarena`｜`generic:<供應商>`；
+/// 也接受舊寫法 `generic`（供應商為空，交由呼叫端沿用上次的）與舊名 `ollama` 等。
+pub fn 解析後端設定(字: &str) -> Option<(後端種類, String)> {
+    let 字 = 字.trim();
+    if 字.is_empty() {
+        return None;
+    }
+    if let Some(鍵) = 字.strip_prefix("generic:") {
+        return Some((後端種類::通用, 鍵.trim().to_string()));
+    }
+    if let Some(鍵) = 後端種類::舊名轉供應商(字) {
+        return Some((後端種類::通用, 鍵.to_string()));
+    }
+    後端種類::解析(字).map(|種類| (種類, String::new()))
+}
+
+/// 把（後端種類, 供應商）組成要寫進 config 的 `backend` 值
+pub fn 後端設定值(種類: 後端種類, 供應商: &str) -> String {
+    if 種類 == 後端種類::通用 {
+        format!("generic:{}", 供應商.trim())
+    } else {
+        種類.鍵().to_string()
     }
 }
 
@@ -1331,7 +1366,7 @@ pub fn 通用供應商清單() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn 建立適配器(種類: 後端種類) -> 結局<Box<dyn 後端適配器>> {
+pub fn 建立適配器(種類: 後端種類, 供應商: &str) -> 結局<Box<dyn 後端適配器>> {
     match 種類 {
         後端種類::DeepSeek => {
             let 基底 = 修剪尾斜線(&設定值(
@@ -1363,21 +1398,11 @@ pub fn 建立適配器(種類: 後端種類) -> 結局<Box<dyn 後端適配器>>
             }))
         }
         後端種類::通用 => {
-            // 通用後端可能剛被 GUI 切換過，直接重讀 config.json 避免 OnceLock 快取舊值。
-            // 注意這裡要「解析後取欄位」——曾經誤把整份檔案內容當成供應商名稱，
-            // 結果錯誤訊息裡印出一整份 config.json（含金鑰）。
-            let 最新: Value = std::fs::read_to_string(設定檔位置())
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .unwrap_or_else(|| 全域設定().clone());
-            let 供應商 = 最新
-                .get("generic_provider")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| env::var("GENERIC_PROVIDER").ok())
-                .unwrap_or_default();
+            // 供應商由呼叫端（GUI 的選定供應商／CLI 的目前供應商）傳進來，
+            // 不再讀 config 的 generic_provider——來源單一，才不會出現
+            // 「設定寫了 A、實際用的是 B」的不一致。
             if 供應商.trim().is_empty() {
-                return Err("通用後端未指定供應商（config.json 的 generic_provider 或 GENERIC_PROVIDER）".into());
+                return Err("通用後端未指定供應商（請在 GUI 或 CLI 選擇供應商）".into());
             }
             建立通用後端(供應商.trim())
         }
@@ -1434,13 +1459,28 @@ pub fn 遷移舊後端() {
         有變動 = true;
     }
 
-    // backend 還停在舊名字就改寫成 generic，並指定對應供應商
+    // backend 還停在舊名字就改寫成 generic:<供應商>
     if let Some(舊名) = 設定.get("backend").and_then(Value::as_str)
         && let Some(鍵) = 後端種類::舊名轉供應商(舊名) {
-            設定["backend"] = json!("generic");
-            設定["generic_provider"] = json!(鍵);
+            設定["backend"] = json!(format!("generic:{}", 鍵));
             有變動 = true;
         }
+
+    // 舊欄位 generic_provider 併進 backend 後移除（單一來源）
+    if let Some(供應商) = 設定
+        .get("generic_provider")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+    {
+        let 目前 = 設定.get("backend").and_then(Value::as_str).unwrap_or("").to_string();
+        if !供應商.is_empty() && (目前 == "generic" || 目前.is_empty()) {
+            設定["backend"] = json!(format!("generic:{}", 供應商));
+        }
+        if let Some(物件) = 設定.as_object_mut() {
+            物件.remove("generic_provider");
+        }
+        有變動 = true;
+    }
 
     if 有變動 {
         let _ = std::fs::write(
@@ -1835,14 +1875,14 @@ async fn 寫檔內容(證據路徑: &str, 路徑: &str, 內容: &str) -> 結局<
 
 /// 工具輸出截斷 —— 防止單次工具呼叫把上下文撐爆。
 ///
-/// ## 為什麼需要
-/// 模型能吃的上下文只有幾千個 token，換算成文字大約是 30 KB。
+/// ## 為何需要
+/// 模型能容納的上下文只有幾千個 token，換算成文字大約是 30 KB。
 /// 但 `bash`（`cargo build` 的錯誤訊息、`git diff`、`ls -R`）和
 /// `read_file`（讀日誌或大檔案）隨便就會超過這個量。
 ///
 /// 一旦超長，後端不是回 400 就是直接 OOM，整輪對話白費。
 ///
-/// ## 為什麼頭尾都留
+/// ## 為何首尾留皆存?
 /// * **頭部**是「結構」：import 區塊、目錄列表開頭、編譯錯誤的第一行
 /// * **尾部**是「結論」：stack trace 的根因、編譯失敗的最後一行
 /// * 中間那段多半是可推測的重複內容，丟掉損失最小
@@ -1867,7 +1907,7 @@ fn 截斷工具輸出(文: String) -> String {
     let 尾: String = 文.chars().skip(總長 - 尾部長).collect();
 
     format!(
-        "{}\n\n[…工具輸出過長，中間省略 {} 字元（上限 {}，可用 TOOL_OUTPUT_CHARS 調整）…]\n\n{}",
+        "{}\n\n[…工具輸出過長，中間省略 {} 字元（上限 {}，可用環境變數 TOOL_OUTPUT_CHARS 調整或小寫於config.json中的字段，也許要自己創建。）…]\n\n{}",
         頭,
         總長 - 上限,
         上限,
@@ -2994,6 +3034,13 @@ fn 格式化搜索結果(結果陣列: &[Value]) -> String {
 ") }
 }
 
+/// 串流事件：模型邊生成邊送來的片段。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum 串流事件 {
+    內容(String),
+    推理(String),
+}
+
 /// 串流回應的累加器。
 ///
 /// 有些伺服器（尤其是只實作 SSE 的本地推理引擎）不支援非串流請求，
@@ -3010,7 +3057,13 @@ struct 串流累加 {
 
 impl 串流累加 {
     /// 吃一行 `data: {...}` 的內容；回傳 true 代表收到 [DONE]
+    #[allow(dead_code)] // 測試與未來不帶回呼的場合用
     fn 吃(&mut self, 資料: &str) -> bool {
+        self.吃帶回呼(資料, &mut |_| {})
+    }
+
+    /// 同 `吃`，但把增量即時交給 `回呼`（GUI／CLI 用來逐字顯示）
+    fn 吃帶回呼(&mut self, 資料: &str, 回呼: &mut dyn FnMut(串流事件)) -> bool {
         if 資料.trim() == "[DONE]" {
             return true;
         }
@@ -3030,12 +3083,18 @@ impl 串流累加 {
         let Some(差) = 選擇.get("delta") else {
             return false;
         };
-        if let Some(文) = 差.get("content").and_then(Value::as_str) {
+        if let Some(文) = 差.get("content").and_then(Value::as_str)
+            && !文.is_empty()
+        {
             self.內容.push_str(文);
+            回呼(串流事件::內容(文.to_string()));
         }
         // DeepSeek 這類會把思考過程分開送，留著讓上層自己決定要不要顯示
-        if let Some(文) = 差.get("reasoning_content").and_then(Value::as_str) {
+        if let Some(文) = 差.get("reasoning_content").and_then(Value::as_str)
+            && !文.is_empty()
+        {
             self.推理.push_str(文);
+            回呼(串流事件::推理(文.to_string()));
         }
         if let Some(呼叫組) = 差.get("tool_calls").and_then(Value::as_array) {
             for 呼叫 in 呼叫組 {
@@ -3095,8 +3154,11 @@ fn 開啟串流(體: Vec<u8>) -> 結局<Vec<u8>> {
     Ok(serde_json::to_vec(&根)?)
 }
 
-/// 讀完整個 SSE 串流，黏回一般回應的 JSON。
-async fn 收集串流(mut 回應: reqwest::Response) -> 結局<Vec<u8>> {
+/// 讀完整個 SSE 串流，黏回一般回應的 JSON；每個增量同時交給回呼。
+async fn 收集串流(
+    mut 回應: reqwest::Response,
+    回呼: &mut dyn FnMut(串流事件),
+) -> 結局<Vec<u8>> {
     let mut 累加 = 串流累加::default();
     let mut 緩衝: Vec<u8> = Vec::new();
     while let Some(塊) = 回應.chunk().await? {
@@ -3111,7 +3173,7 @@ async fn 收集串流(mut 回應: reqwest::Response) -> 結局<Vec<u8>> {
             let Some(資料) = 行.strip_prefix("data:") else {
                 continue;
             };
-            if 累加.吃(資料.trim()) {
+            if 累加.吃帶回呼(資料.trim(), 回呼) {
                 return Ok(serde_json::to_vec(&累加.組裝())?);
             }
         }
@@ -3121,11 +3183,31 @@ async fn 收集串流(mut 回應: reqwest::Response) -> 結局<Vec<u8>> {
 }
 
 /// 所有後端共用的 HTTP 傳輸層；適配器只負責給出端點、標頭與格式翻譯。
+#[allow(dead_code)] // 不串流的包裝，保留給未來或外部呼叫
 pub async fn 寄柬(
     用戶: &Client,
     適配器: &dyn 後端適配器,
     請求: &對話請求<'_>,
 ) -> 結局<Vec<u8>> {
+    寄柬串流(用戶, 適配器, 請求, &mut |_| {}).await
+}
+
+/// 同 `寄柬`，但把模型邊生成邊送來的片段即時交給 `回呼`（真正的流式輸出）。
+///
+/// 請求一律以 SSE（`stream: true`）送出。若後端無視 stream 直接回一整包 JSON
+/// （Content-Type 不是 text/event-stream），就照非串流處理，回呼不會被呼叫。
+pub async fn 寄柬串流(
+    用戶: &Client,
+    適配器: &dyn 後端適配器,
+    請求: &對話請求<'_>,
+    回呼: &mut dyn FnMut(串流事件),
+) -> 結局<Vec<u8>> {
+    // 每次發請求前確認本機引擎還活著（WSL 可能中途重啟讓它消失）。
+    // 已就緒時只是一個 TCP 探測（<1ms）；非本機端點直接略過。
+    if let Err(e) = 確保本機引擎執行中(適配器).await {
+        eprintln!("[警告] {}", e);
+    }
+
     let 逾時秒數: u64 = 設定值("", "timeout_secs", "AI_TIMEOUT_SECS", "300")
         .parse()
         .unwrap_or(300);
@@ -3140,10 +3222,9 @@ pub async fn 寄柬(
         濾為純文字請求(體)?
     };
 
-    // 有些本地推理引擎只實作 SSE，非串流會直接掛住。開啟後把 delta 黏回一整包，
-    // 上層看到的形狀完全一樣。
-    let 用串流 = 設定布林("", "stream", "AI_STREAM", false);
-    let 體 = if 用串流 { 開啟串流(體)? } else { 體 };
+    // 一律用 SSE：才能邊收邊顯示。收到的 delta 照樣會黏回一整包，
+    // 上層的訊息解析與工具執行不必知道自己是不是串流來的。
+    let 體 = 開啟串流(體)?;
 
     let mut 柬 = 用戶
         .post(適配器.端點())
@@ -3167,9 +3248,15 @@ pub async fn 寄柬(
         .into());
     }
 
-    // 直接讀取原始位元組流，不做任何 JSON 字串轉換
-    let 原始 = if 用串流 {
-        收集串流(善).await?
+    // 後端可能無視 stream 直接回 JSON——看 Content-Type 決定要不要走 SSE 解析
+    let 是事件流 = 善
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().contains("text/event-stream"))
+        .unwrap_or(false);
+    let 原始 = if 是事件流 {
+        收集串流(善, 回呼).await?
     } else {
         Vec::from(善.bytes().await?)
     };
@@ -3177,6 +3264,7 @@ pub async fn 寄柬(
     適配器.正規化響應(原始)
 }
 static 本機引擎行程: Mutex<Option<tokio::process::Child>> = Mutex::new(None);
+static 本機SFT行程: Mutex<Option<tokio::process::Child>> = Mutex::new(None);
 
 /// 從端點 URL 解析出埠號，例如 `http://127.0.0.1:18080/v1` → `Some(18080)`。
 fn 端點埠號(端點: &str) -> Option<u16> {
@@ -3211,8 +3299,72 @@ async fn 本機引擎已就緒(埠: u16) -> bool {
     .unwrap_or(false)
 }
 
+/// 判斷端點是否指向「本機 SFT 伺服器」—— 主機是 localhost / 127.0.0.1，
+/// 且埠號等於設定值（`config.json` 的 `sft_engine_port`，預設 18090）。
+fn 是本機sft端點(端點: &str) -> bool {
+    let 是本機主機 = 端點.contains("127.0.0.1") || 端點.contains("localhost");
+    if !是本機主機 {
+        return false;
+    }
+    let 埠: u16 = 設定值("", "sft_engine_port", "SFT_ENGINE_PORT", "18090")
+        .parse()
+        .unwrap_or(18090);
+    matches!(端點埠號(端點), Some(p) if p == 埠)
+}
+
+/// 若目前適配器指向本機 SFT 伺服器且尚未啟動，則在 WSL2 背景無黑框喚醒 `qwen_sft_server`
+async fn 確保sft引擎執行中(端點: &str) -> Result<(), String> {
+    let 埠 = 端點埠號(端點).unwrap_or(18090);
+    if 本機引擎已就緒(埠).await {
+        return Ok(());
+    }
+
+    let distro = 設定值("container", "wsl_distro", "PODMAN_WSL_DISTRO", "Ubuntu-22.04");
+    let 執行檔路徑 = 設定值(
+        "",
+        "sft_engine_bin",
+        "SFT_ENGINE_BIN",
+        "~/qwen_sft_server/target/release/qwen_sft_server",
+    );
+
+    // 把埠號透過 SFT_PORT 傳給 WSL 裡的伺服器（Windows 的環境變數不會自動帶進 WSL）
+    let 啟動指令 = format!("SFT_PORT={} {}", 埠, 執行檔路徑);
+    let mut 命令 = tokio::process::Command::new("wsl.exe");
+    命令.args(["-d", &distro, "--", "bash", "-c", &啟動指令])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        命令.creation_flags(0x08000000);
+    }
+
+    let 子行程 = 命令
+        .spawn()
+        .map_err(|e| format!("無法在 WSL2 啟動 SFT 伺服器：{}", e))?;
+
+    if let Ok(mut 鎖) = 本機SFT行程.lock() {
+        *鎖 = Some(子行程);
+    }
+
+    // 載入 3.1GB bf16 權重 + 合併 LoRA，給 60 秒
+    for _ in 0..200 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if 本機引擎已就緒(埠).await {
+            return Ok(());
+        }
+    }
+
+    Err(format!("WSL2 SFT 伺服器啟動逾時（60 秒內未監聽 {} 埠）", 埠))
+}
+
 /// 若目前適配器指向本機引擎且尚未啟動，則在 WSL2 背景無黑框喚醒 `ling_server`
+/// （若指向 SFT 伺服器，則改為喚醒 `qwen_sft_server`）
 pub async fn 確保本機引擎執行中(適配器: &dyn 後端適配器) -> Result<(), String> {
+    if 是本機sft端點(適配器.端點()) {
+        return 確保sft引擎執行中(適配器.端點()).await;
+    }
     if !是本機自研端點(適配器.端點()) {
         return Ok(());
     }
@@ -3251,15 +3403,15 @@ pub async fn 確保本機引擎執行中(適配器: &dyn 後端適配器) -> Res
         *鎖 = Some(子行程);
     }
 
-    // 輪詢等待埠號就緒（最多等 15 秒，預留未來載入 4.5GB 模型權重的時間）
-    for _ in 0..50 {
+    // 輪詢等待埠號就緒（最多等 60 秒：載入 4.5GB 量化快取約需 35 秒）
+    for _ in 0..200 {
         tokio::time::sleep(Duration::from_millis(300)).await;
         if 本機引擎已就緒(埠).await {
             return Ok(());
         }
     }
 
-    Err(format!("WSL2 本機推論引擎啟動逾時（15 秒內未監聽 {} 埠）", 埠))
+    Err(format!("WSL2 本機推論引擎啟動逾時（60 秒內未監聽 {} 埠）", 埠))
 }
 
 /// 關閉「馭笈」時呼叫：終止背景推論引擎並釋放 RTX 3050 顯存
@@ -3273,17 +3425,28 @@ pub fn 關閉本機引擎() {
         })
         .is_some();
 
-    // 同步通知 WSL2 內部結束殘留的 ling_server 進程，確保 6GB VRAM 徹底歸零
-    if 曾經啟動 {
+    let sft曾經啟動 = 本機SFT行程
+        .lock()
+        .ok()
+        .and_then(|mut 鎖| 鎖.take())
+        .map(|mut 子行程| {
+            let _ = 子行程.start_kill();
+        })
+        .is_some();
+
+    // 同步通知 WSL2 內部結束殘留的推論進程，確保 6GB VRAM 徹底歸零
+    if 曾經啟動 || sft曾經啟動 {
         let distro = 設定值("container", "wsl_distro", "PODMAN_WSL_DISTRO", "Ubuntu-22.04");
-        let mut 清理 = std::process::Command::new("wsl.exe");
-        清理.args(["-d", &distro, "--", "pkill", "-f", "ling_server"]);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            清理.creation_flags(0x08000000);
+        for 名稱 in ["ling_server", "qwen_sft_server"] {
+            let mut 清理 = std::process::Command::new("wsl.exe");
+            清理.args(["-d", &distro, "--", "pkill", "-f", 名稱]);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                清理.creation_flags(0x08000000);
+            }
+            let _ = 清理.output();
         }
-        let _ = 清理.output();
     }
 }
 
@@ -3598,6 +3761,59 @@ mod 測試 {
         }
         // 一般檔案操作不是高風險
         assert!(高風險原因("write_file", r#"{"path":"src/main.rs","content":"x"}"#, "C:/tmp").is_none());
+    }
+
+    #[test]
+    fn 後端設定值解析與還原() {
+        assert_eq!(解析後端設定("deepseek"), Some((後端種類::DeepSeek, String::new())));
+        assert_eq!(解析後端設定("coarena"), Some((後端種類::Coarena, String::new())));
+        assert_eq!(
+            解析後端設定("generic:groq"),
+            Some((後端種類::通用, "groq".to_string()))
+        );
+        // 舊名 ollama 自動對到通用 + ollama
+        assert_eq!(
+            解析後端設定("ollama"),
+            Some((後端種類::通用, "ollama".to_string()))
+        );
+        // 只寫 generic：供應商為空，由呼叫端沿用上次
+        assert_eq!(解析後端設定("generic"), Some((後端種類::通用, String::new())));
+        assert_eq!(解析後端設定("亂打"), None);
+        // 還原
+        assert_eq!(後端設定值(後端種類::DeepSeek, ""), "deepseek");
+        assert_eq!(後端設定值(後端種類::通用, "groq"), "generic:groq");
+    }
+
+    #[test]
+    fn 串流回呼收到增量() {
+        let mut 累加 = 串流累加::default();
+        let mut 收到: Vec<串流事件> = Vec::new();
+        let mut 回呼 = |事件: 串流事件| 收到.push(事件);
+        累加.吃帶回呼(
+            r#"{"choices":[{"delta":{"reasoning_content":"先想"}}]}"#,
+            &mut 回呼,
+        );
+        累加.吃帶回呼(
+            r#"{"choices":[{"delta":{"reasoning_content":"一下"}}]}"#,
+            &mut 回呼,
+        );
+        累加.吃帶回呼(
+            r#"{"choices":[{"delta":{"content":"答"}}]}"#,
+            &mut 回呼,
+        );
+        累加.吃帶回呼(r#"{"choices":[{"delta":{"content":"案"}}]}"#, &mut 回呼);
+        assert_eq!(
+            收到,
+            vec![
+                串流事件::推理("先想".into()),
+                串流事件::推理("一下".into()),
+                串流事件::內容("答".into()),
+                串流事件::內容("案".into()),
+            ]
+        );
+        // 累加器本身仍然組得出完整回應（上層解析不受影響）
+        assert_eq!(累加.內容, "答案");
+        assert_eq!(累加.推理, "先想一下");
     }
 
     #[test]

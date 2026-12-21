@@ -249,12 +249,15 @@ podman\podman.exe machine rm -f podman-machine-default
 }
 ```
 
-用哪一個由 `generic_provider` 決定：
+用哪一個由 `backend` 決定（`generic:<供應商>`）：
 
 ```json
-"backend": "generic",
-"generic_provider": "ollama"
+"backend": "generic:ollama"
 ```
+
+> 舊版的 `"backend": "generic"` + `"generic_provider": "ollama"` 在啟動時會自動合併成
+> `"backend": "generic:ollama"` 並移除 `generic_provider`。GUI 或 CLI 切換後端時也會直接
+> 寫入這個欄位，下次啟動沿用。
 
 > **從舊版升級**：早期 `openrouter`／`ollama`／`lmstudio` 是獨立後端，各自有頂層設定節點。現在啟動時會自動把它們搬進 `providers`（`host` 會補上 `/v1` 變成 `base_url`），並把 `backend` 改成 `generic`，金鑰與模型都保留。指令 `後端 ollama` 也還能用，會自動指定供應商。
 >
@@ -262,16 +265,16 @@ podman\podman.exe machine rm -f podman-machine-default
 
 ## 串流
 
-有些本地推理引擎只實作 SSE，收到非串流請求會直接掛住。把 `config.json` 頂層的 `stream` 設成 `"1"` 就會改用串流：
+請求一律以 SSE（`stream: true`）送出，模型的回答會**邊生成邊顯示**：
 
-```json
-"stream": "1",
-"timeout_secs": 300
-```
+- GUI：`[思考]` 與 `模型：` 逐字浮現（`show_thinking` 可關掉思考部分）
+- CLI：終端機即時印出
+- 收到的 `data:` 片段照樣會黏回一整包回應（含工具呼叫的 `arguments` 分片累加），
+  上層的訊息解析與工具執行不必知道自己是不是串流來的
+- 後端若無視 `stream` 直接回一整包 JSON（Content-Type 不是 `text/event-stream`），
+  會自動走非串流路徑，不影響相容性
 
-串流只是**傳輸層的事**：收到的 `data:` 片段會被黏回一般回應的形狀（含工具呼叫的 `arguments` 分片累加），上層的訊息解析與工具執行完全不必知道自己是不是串流來的。所以介面上不會看到「逐字浮現」的效果——要的是相容性，不是打字機動畫。
-
-想用環境變數的話是 `AI_STREAM=1`。
+舊的 `stream` 設定已不需要（永遠開啟）。
 
 ## 多模態
 

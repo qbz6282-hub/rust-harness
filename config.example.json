@@ -30,7 +30,6 @@
     "tools": "on"
   },
   "evidence_path": "C:/智能體工作專區/很善",
-  "generic_provider": "openrouter",
   "persist_sessions": true,
   "providers": {
     "groq": {
@@ -91,6 +90,7 @@
   "search_provider": "auto",
   "timeout_secs": 300,
   "local_engine_port": 18080,
+  "sft_engine_port": 18090,
   "tool_output_chars": 15000,
   "context_budget_chars": 24000,
   "mcp_servers": {},

@@ -153,7 +153,7 @@ fn 目前記憶體MB() -> String {
 }
 
 use crate::adapter::{self, 後端種類, 後端適配器, 工具策略, 思考模式, 教學模式};
-use crate::{結局, 對話請求, 對話響應, Message, 讀取後端種類};
+use crate::{結局, 對話請求, 對話響應, Message, 讀取後端選擇};
 
 const 最大工具步數: usize = 12;
 
@@ -378,7 +378,7 @@ const 色票: [(&str, egui::Color32); 7] = [
 enum 指令 {
     /// 文字 + 圖片資料網址（data:image/...;base64,...）
     對話(String, Vec<String>),
-    切換後端(後端種類),
+    切換後端(後端種類, String),
     改模型(String),
     設工具(工具策略),
     設系統提示詞(String),
@@ -410,6 +410,15 @@ enum 回報 {
     強制教學模式(教學模式),
     /// 要求學生親手確認高風險操作
     請求確認(String, String, Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>),
+    /// 串流片段：模型邊生成邊送來的增量
+    串流片段(adapter::串流事件),
+}
+
+/// 串流正在往哪一種行上追加（用來決定要不要另起一行）
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum 串流種類 {
+    內容,
+    推理,
 }
 
 fn 推送(送: &Sender<回報>, 上下文: &egui::Context, 訊息: 回報) {
@@ -1041,7 +1050,8 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
             };
 
             let 用戶 = reqwest::Client::new();
-            let mut 適配器 = match adapter::建立適配器(讀取後端種類()) {
+            let (初始後端, 初始供應商) = 讀取後端選擇();
+            let mut 適配器 = match adapter::建立適配器(初始後端, &初始供應商) {
                 Ok(a) => a,
                 Err(e) => {
                     推送(&回報送, &上下文, 回報::一行(format!("[錯誤] 無法建立適配器：{}", e)));
@@ -1189,7 +1199,21 @@ async fn 處理指令(
                     tools: Some(&利器),
                 };
 
-                let 緩衝字段 = match adapter::寄柬(用戶, &**適配器, &請求資訊).await {
+                // 串流：模型的增量邊到邊送給 GUI 顯示；最後仍組成一整包回應給下面解析
+                let mut 串流了內容 = false;
+                let mut 串流了推理 = false;
+                let 緩衝字段 = {
+                    let mut 回呼 = |片段: adapter::串流事件| {
+                        match &片段 {
+                            adapter::串流事件::內容(文) if !文.is_empty() => 串流了內容 = true,
+                            adapter::串流事件::推理(文) if !文.is_empty() => 串流了推理 = true,
+                            _ => {}
+                        }
+                        推送(回報送, ctx, 回報::串流片段(片段));
+                    };
+                    adapter::寄柬串流(用戶, &**適配器, &請求資訊, &mut 回呼).await
+                };
+                let 緩衝字段 = match 緩衝字段 {
                     Ok(b) => b,
                     Err(e) => {
                         推送(回報送, ctx, 回報::一行(format!("[錯誤] 請求失敗：{}", e)));
@@ -1337,13 +1361,17 @@ async fn 處理指令(
                 }
 
                 // 思考模式的思維鏈：先顯示，再顯示正式回答（可用「顯示思考」開關關掉）
-                if adapter::顯示思考()
+                // 串流時已經即時顯示過，就不再重複輸出
+                if !串流了推理
+                    && adapter::顯示思考()
                     && let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
                         推送(回報送, ctx, 回報::一行(format!("[思考] {}", 推理.trim())));
                     }
                 match &模型訊息.content {
                     Some(內容) if !內容.is_empty() => {
-                        推送(回報送, ctx, 回報::一行(format!("模型：{}", 內容)));
+                        if !串流了內容 {
+                            推送(回報送, ctx, 回報::一行(format!("模型：{}", 內容)));
+                        }
                     }
                     _ => 推送(回報送, ctx, 回報::一行("[模型未回傳文字]".into())),
                 }
@@ -1362,8 +1390,10 @@ async fn 處理指令(
             推送(回報送, ctx, 回報::勞形(false));
         }
 
-        指令::切換後端(種類) => match adapter::建立適配器(種類) {
+        指令::切換後端(種類, 供應商) => match adapter::建立適配器(種類, &供應商) {
             Ok(新適配器) => {
+                // 把使用者選的後端寫進 config（單一來源 backend），下次啟動才記得
+                adapter::設值("", "backend", &adapter::後端設定值(種類, &供應商));
                 
                 if let Err(e) = adapter::確保本機引擎執行中(&*新適配器).await {
                     推送(回報送, ctx, 回報::一行(format!("[警告] {}", e)));
@@ -1578,6 +1608,8 @@ pub struct GuiApp {
     提示次數: usize,
     /// 等待學生確認的高風險操作：(操作說明, 原因, 結果握把)
     待確認: Option<(String, String, Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>)>,
+    /// 串流目前追加到哪一種行（None＝目前沒有在串流）
+    串流中: Option<串流種類>,
     模型輸入: String,
 
     系統提示詞: String,
@@ -1620,6 +1652,7 @@ impl GuiApp {
         let (指令送, 指令收) = mpsc::channel();
         let (回報送, 回報收) = mpsc::channel();
         啟動背景工作(指令收, 回報送, cc.egui_ctx.clone());
+        let (初始後端, 初始供應商) = 讀取後端選擇();
         let (用wsl, 用podman) = adapter::環境狀態();
         let 環境摘要 = format!(
             "[系統] 執行環境：{} + {}",
@@ -1641,14 +1674,15 @@ impl GuiApp {
             忙碌: false,
             注音組字中: false,
             待送出: false,
-            選定後端: 讀取後端種類(),
-            選定供應商: adapter::設定值("", "generic_provider", "GENERIC_PROVIDER", ""),
+            選定後端: 初始後端,
+            選定供應商: 初始供應商,
             選定工具: 工具策略::自動,
             選定教學: adapter::教學模式現值(),
             選定思考: adapter::思考模式現值(),
             顯示思考: adapter::顯示思考(),
             提示次數: 0,
             待確認: None,
+            串流中: None,
             模型輸入: String::new(),
             系統提示詞: String::new(),
             顯示系統提示詞: false,
@@ -1755,7 +1789,35 @@ impl GuiApp {
         // try_recv 不阻塞：沒訊息就立刻回來畫下一幀
         while let Ok(回報) = self.回報收.try_recv() {
             match 回報 {
-                回報::一行(文字) => self.聊天記錄.push(文字),
+                回報::一行(文字) => {
+                    self.串流中 = None;
+                    self.聊天記錄.push(文字);
+                }
+                回報::串流片段(片段) => match 片段 {
+                    adapter::串流事件::推理(文) => {
+                        // 「顯示思考」關掉時，推理片段直接忽略
+                        if self.顯示思考 && !文.is_empty() {
+                            if self.串流中 != Some(串流種類::推理) {
+                                self.聊天記錄.push("[思考] ".to_string());
+                                self.串流中 = Some(串流種類::推理);
+                            }
+                            if let Some(末) = self.聊天記錄.last_mut() {
+                                末.push_str(&文);
+                            }
+                        }
+                    }
+                    adapter::串流事件::內容(文) => {
+                        if !文.is_empty() {
+                            if self.串流中 != Some(串流種類::內容) {
+                                self.聊天記錄.push("模型：".to_string());
+                                self.串流中 = Some(串流種類::內容);
+                            }
+                            if let Some(末) = self.聊天記錄.last_mut() {
+                                末.push_str(&文);
+                            }
+                        }
+                    }
+                },
                 回報::狀態(文字) => self.狀態列 = 文字,
                 回報::勞形(值) => self.忙碌 = 值,
                 回報::會話清單(清單, 目前) => {
@@ -1906,8 +1968,9 @@ impl eframe::App for GuiApp {
                 let 真的切換 = 切換
                     && (self.選定後端 != 原本 || self.選定供應商 != 原本供應商);
                 if 真的切換 && !self.忙碌 {
-                    adapter::設值("", "generic_provider", &self.選定供應商);
-                    let _ = self.指令送.send(指令::切換後端(self.選定後端));
+                    let _ = self
+                        .指令送
+                        .send(指令::切換後端(self.選定後端, self.選定供應商.clone()));
                 }
 
                 ui.separator();
