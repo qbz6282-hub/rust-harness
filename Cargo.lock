@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "coding_tools"
-version = "1.18.0"
+version = "1.18.1"
 dependencies = [
  "arboard",
  "base64",

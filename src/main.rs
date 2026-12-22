@@ -408,10 +408,8 @@ async fn 命令列模式() -> 結局<()> {
     let (初始種類, 初始供應商) = 讀取後端選擇();
     let mut 目前供應商 = 初始供應商.clone();
     let mut 適配器 = 建立適配器(初始種類, &初始供應商)?;
-    // 若端點指向本機引擎（ling_server / qwen_sft_server）且尚未啟動，先在 WSL2 背景喚醒
-    if let Err(e) = adapter::確保本機引擎執行中(&*適配器).await {
-        eprintln!("[警告] {}", e);
-    }
+    // 不在啟動時喚醒本機引擎：等使用者用「供應商 <名稱>」/「後端 <名稱>」切換，
+    // 或第一次送出訊息時（見 adapter::寄柬）才啟動。
     // auto 模式會向後端查一次模型能力（Ollama 用 /api/show）
     adapter::預備工具能力(&用戶, &mut *適配器).await;
 
@@ -500,6 +498,10 @@ async fn 命令列模式() -> 結局<()> {
                         目前供應商 = 名.to_string();
                         adapter::設值("", "backend", &adapter::後端設定值(後端種類::通用, 名));
                         適配器 = 新;
+                        // 選到本機引擎（ling3.0-tiny / qwen_sft）時才在背景喚醒它
+                        if let Err(e) = adapter::確保本機引擎執行中(&*適配器).await {
+                            eprintln!("[警告] {}", e);
+                        }
                         adapter::預備工具能力(&用戶, &mut *適配器).await;
                         印出後端資訊(&*適配器);
                     }
@@ -525,6 +527,10 @@ async fn 命令列模式() -> 結局<()> {
                         Ok(新適配器) => {
                             adapter::設值("", "backend", &adapter::後端設定值(種類, &用供應商));
                             適配器 = 新適配器;
+                            // 選到本機引擎（ling3.0-tiny / qwen_sft）時才在背景喚醒它
+                            if let Err(e) = adapter::確保本機引擎執行中(&*適配器).await {
+                                eprintln!("[警告] {}", e);
+                            }
                             adapter::預備工具能力(&用戶, &mut *適配器).await;
                             印出後端資訊(&*適配器);
                         }

@@ -3034,6 +3034,17 @@ fn 格式化搜索結果(結果陣列: &[Value]) -> String {
 ") }
 }
 
+/// 停止旗標：GUI 按下「機關停擺」時設為 true，串流迴圈看到就收手（保留已生成的部分）。
+static 停止旗標: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn 設停止(值: bool) {
+    停止旗標.store(值, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn 已停止() -> bool {
+    停止旗標.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// 串流事件：模型邊生成邊送來的片段。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum 串流事件 {
@@ -3162,6 +3173,10 @@ async fn 收集串流(
     let mut 累加 = 串流累加::default();
     let mut 緩衝: Vec<u8> = Vec::new();
     while let Some(塊) = 回應.chunk().await? {
+        // 使用者按了「機關停擺」：停止讀取，已收到的部分照樣交出去
+        if 已停止() {
+            break;
+        }
         緩衝.extend_from_slice(&塊);
         while let Some(換行) = 緩衝.iter().position(|b| *b == b'\n') {
             let 行: Vec<u8> = 緩衝.drain(..=換行).collect();
@@ -3202,6 +3217,9 @@ pub async fn 寄柬串流(
     請求: &對話請求<'_>,
     回呼: &mut dyn FnMut(串流事件),
 ) -> 結局<Vec<u8>> {
+    if 已停止() {
+        return Err("已停止生成".into());
+    }
     // 每次發請求前確認本機引擎還活著（WSL 可能中途重啟讓它消失）。
     // 已就緒時只是一個 TCP 探測（<1ms）；非本機端點直接略過。
     if let Err(e) = 確保本機引擎執行中(適配器).await {
@@ -3814,6 +3832,15 @@ mod 測試 {
         // 累加器本身仍然組得出完整回應（上層解析不受影響）
         assert_eq!(累加.內容, "答案");
         assert_eq!(累加.推理, "先想一下");
+    }
+
+    #[test]
+    fn 停止旗標可設可清() {
+        assert!(!已停止());
+        設停止(true);
+        assert!(已停止());
+        設停止(false);
+        assert!(!已停止());
     }
 
     #[test]

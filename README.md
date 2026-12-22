@@ -6,23 +6,24 @@
 
 下載 zip → 解壓 → 雙擊 exe → 填入 API Key → 開始用。
 
-> 給「裝不了開發環境的電腦」用的 AI 編程助手 —— 學校機房、公用電腦、公司限制權限的機器。
+> 給「裝不了開發環境的電腦」用的 AI 編程助手 —— 學校機房、公用電腦、公司限制權限的機器。  
 > 不用管理員權限，不會在你電腦上留下 Python 虛擬環境。
 
-<!-- 把下面這行換成你的 GIF：建議 30 秒，展示「下指令 → 模型改檔案 → 執行 → 成功」 -->
+
+
 ![示範](docs/demo.gif)
 
-| | 馭笈 | Cline | OpenHands | Aider |
-|---|---|---|---|---|
-| 安裝方式 | **解壓即用** | VS Code + Node | Docker | Python + pip |
-| 需要管理員權限 | ❌ 不需要 | 要裝 VS Code | 要裝 Docker | 要裝 Python |
-| 執行檔大小 | **7 MB** | ~200 MB | ~2 GB 映像 | 視依賴 |
-| 多後端切換 | ✅ 改一行 config | 限支援的 | 限支援的 | 限支援的 |
-| 沙箱隔離 | ✅ Podman / 本機可切 | ❌ | ✅ | ❌ |
-| MCP 支援 | ✅ | ✅ | ✅ | 部分 |
+|         | 馭笈              | Cline          | OpenHands | Aider        |
+| ------- | --------------- | -------------- | --------- | ------------ |
+| 安裝方式    | **解壓即用**        | VS Code + Node | Docker    | Python + pip |
+| 需要管理員權限 | ❌ 不需要           | 要裝 VS Code     | 要裝 Docker | 要裝 Python    |
+| 執行檔大小   | **7 MB**        | ~200 MB        | ~2 GB 映像  | 視依賴          |
+| 多後端切換   | ✅ 改一行 config    | 限支援的           | 限支援的      | 限支援的         |
+| 沙箱隔離    | ✅ Podman / 本機可切 | ❌              | ✅         | ❌            |
+| MCP 支援  | ✅               | ✅              | ✅         | 部分           |
 
-**適合誰**：在學校機房、圖書館電腦、或公司受控機器上想用 AI 寫程式的人。
-**不適合誰**：已經裝好 VS Code 的開發者 —— 直接用 Cline 更強。
+**適合**：在學校機房、圖書館電腦、或公司受控機器上想用 AI 寫程式的人。  
+**不適合**：已經裝好 VS Code 的開發者 —— 直接用 Cline 更強。
 
 ---
 
@@ -34,7 +35,7 @@
 
 1. 到 [Releases](https://github.com/qbz6282-hub/rust-/releases/latest) 下載 `*-windows-x64.zip`（輕量版 3 MB，完整版 65 MB 含 Git Bash 與 arduino-cli）
 2. 解壓到任意資料夾，把 `config.example.json` 複製成 `config.json`
-3. 在 `config.json` 填入 `api_key`（或用 Ollama 指向 `http://localhost:11434`），雙擊 `coding_tools.exe`
+3. 在 `config.json` 填入 `api_key`（或用 Ollama 指向 `http://127.0.0.1:11434/v1`），雙擊 `coding_tools.exe`
 
 > 完整版解壓後自帶可攜 Git Bash 與 arduino-cli，連 Git 都不用另外裝。
 
@@ -42,7 +43,7 @@
 
 - **後端分兩類**：`deepseek`、`coarena` 是為本專案調過的專屬後端（下拉選單標為「推薦」）；其餘全部走通用後端，只要在 `config.json` 的 `providers` 填 `base_url` + `api_key` + `model`，OpenRouter、Ollama、LM Studio、Groq、Together… 都是同一條路
 - **多模態**：Ctrl+V 直接貼上截圖、拖放圖片、系統原生選檔，圖片以 OpenAI 多模態格式送出
-- **六大原子工具**：`bash`、`read_file`、`write_file`、`edit_file`、`web_search`、`fetch_url`，模型可自主呼叫並依錯誤回饋多輪自我修正（上限 6 步）
+- **六大原子工具**：`bash`、`read_file`、`write_file`、`edit_file`、`web_search`、`fetch_url`，模型可自主呼叫並依錯誤回饋進行多輪自我修正（上限 6 步）
 - **MCP 客戶端**：讀 `config.json` 的 `mcp_servers` 啟動任意 MCP 伺服器（stdio 傳輸），工具自動以 `mcp__<伺服器>__<工具>` 併入清單；自製約 350 行、不依賴官方 SDK，二進位幾乎不增體積
 - **精確編輯**：`edit_file` 用 `old_string` / `new_string` 取代片段，改大檔案不必重寫整份，省 token 且不易改壞未動到的部分
 - **上下文裁剪**：送出前估算字元量，超出 `context_budget_chars` 就從最舊的「整輪對話」開始丟，避免長對話爆窗（不會拆散 `tool_calls` 與其 `tool` 回覆）
@@ -115,22 +116,22 @@ cp config.example.json config.json   # 填入 API 金鑰
 
 `config.json` 的 `container` 節點決定環境，介面上亦可直接切換：
 
-| `use_wsl` | `use_podman` | 環境 | 說明 |
-|---|---|---|---|
-| `true` | `true` | WSL + Podman | 需先安裝 WSL2 發行版與 podman |
-| `false` | `true` | Windows + Podman | 使用 Windows 版 podman，會自動啟動 `podman machine` |
-| `true` | `false` | WSL 無容器 | 直接在 WSL 內執行，路徑自動轉為 `/mnt/c/...` |
-| `false` | `false` | Windows 無容器 | 需要 bash：內建 `gitbash\` 或系統的 Git for Windows |
+| `use_wsl` | `use_podman` | 環境               | 說明                                         |
+| --------- | ------------ | ---------------- | ------------------------------------------ |
+| `true`    | `true`       | WSL + Podman     | 需先安裝 WSL2 發行版與 podman                      |
+| `false`   | `true`       | Windows + Podman | 使用 Windows 版 podman，會自動啟動 `podman machine` |
+| `true`    | `false`      | WSL 無容器          | 直接在 WSL 內執行，路徑自動轉為 `/mnt/c/...`            |
+| `false`   | `false`      | Windows 無容器      | 需要 bash：內建 `gitbash\` 或系統的 Git for Windows |
 
 工作目錄 `evidence_path` 支援 `C:/xxx`（Windows 寫法）與 `/mnt/c/xxx`（WSL 寫法），程式會依當前環境自動換算，容器內統一是 `/app`。也支援 `%USERPROFILE%`、`$HOME`、`~` 展開，例如預設值 `%USERPROFILE%/coding_tools_workspace`；目錄不存在時會自動建立。
 
 ### 發行包差異
 
-| 檔案 | 內容 | 解壓後 | 適合誰 |
-|---|---|---|---|
-| `coding_tools-vX.Y.Z-windows-x64.zip` | exe + `config.json` + `README.txt` | 7 MB | 已經有 WSL／Podman／Git Bash 的人 |
-| `coding_tools-vX.Y.Z-windows-x64-podman.zip` | 同上 + 可攜版 `podman\` | 71 MB | 不想另外裝 Podman 的人 |
-| `coding_tools-vX.Y.Z-windows-x64-full.zip` | 同上 + `gitbash\` | 102 MB | **什麼都不想裝，解壓就能跑** |
+| 檔案                                           | 內容                                 | 解壓後    | 適合誰                        |
+| -------------------------------------------- | ---------------------------------- | ------ | -------------------------- |
+| `coding_tools-vX.Y.Z-windows-x64.zip`        | exe + `config.json` + `README.txt` | 7 MB   | 已經有 WSL／Podman／Git Bash 的人 |
+| `coding_tools-vX.Y.Z-windows-x64-podman.zip` | 同上 + 可攜版 `podman\`                 | 71 MB  | 不想另外裝 Podman 的人            |
+| `coding_tools-vX.Y.Z-windows-x64-full.zip`   | 同上 + `gitbash\`                    | 102 MB | **什麼都不想裝，解壓就能跑**           |
 
 `gitbash\` 是從 Git for Windows 抽出來的最小執行環境（bash + coreutils + msys2 執行庫），已經去掉 git 本體與 ssh，所以只有 32 MB。
 
@@ -166,7 +167,7 @@ podman\podman.exe machine init
 podman\podman.exe machine start
 ```
 
-> 跳過這步也可以——第一次用到 `bash` 工具時程式會自動做，只是看不到進度，會覺得卡住。
+> 跳過這步也可以——第一次用到 `bash` 工具時程式會自動做，只是看不到進度，會覺得卡住。  
 > 如果 machine 已經存在，`init` 會回 `machine already exists`，直接忽略、接著跑 `start` 就好。
 
 **3. 先拉好沙箱映像**（可選，但強烈建議，不然第一次執行工具會卡在拉取）：
@@ -210,12 +211,12 @@ podman\podman.exe machine rm -f podman-machine-default
 
 #### 常見錯誤對照
 
-| 訊息 | 意思 | 怎麼處理 |
-|---|---|---|
-| `Cannot connect to Podman` | machine 沒啟動 | `podman\podman.exe machine start` |
-| `ssh: rejected: connect failed ("open failed")` | machine 顯示執行中，但 VM 內的服務沒起來 | `machine stop` → `machine start`；再不行 `wsl --shutdown`，然後重新 `machine start` |
-| `proxyconnect ... connection refused` | machine 是獨立 VM，連不到 `127.0.0.1` 的代理 | 關掉系統代理，或改用「WSL + Podman」模式 |
-| `工作目錄不存在` | `evidence_path` 指向不存在的資料夾 | 介面上方「工作目錄」按鈕重新選，或直接輸入 `C:\` |
+| 訊息                                              | 意思                                 | 怎麼處理                                                                       |
+| ----------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------- |
+| `Cannot connect to Podman`                      | machine 沒啟動                        | `podman\podman.exe machine start`                                          |
+| `ssh: rejected: connect failed ("open failed")` | machine 顯示執行中，但 VM 內的服務沒起來         | `machine stop` → `machine start`；再不行 `wsl --shutdown`，然後重新 `machine start` |
+| `proxyconnect ... connection refused`           | machine 是獨立 VM，連不到 `127.0.0.1` 的代理 | 關掉系統代理，或改用「WSL + Podman」模式                                                 |
+| `工作目錄不存在`                                       | `evidence_path` 指向不存在的資料夾          | 介面上方「工作目錄」按鈕重新選，或直接輸入 `C:\`                                                |
 
 想改用自己系統已裝的 Podman，把 `podman\` 資料夾整個刪掉即可——程式找不到可攜版就會退回 PATH 上的 `podman`。
 
@@ -225,10 +226,10 @@ podman\podman.exe machine rm -f podman-machine-default
 
 ### 兩種後端
 
-| 類別 | 有哪些 | 說明 |
-|---|---|---|
+| 類別   | 有哪些                  | 說明                                                                                             |
+| ---- | -------------------- | ---------------------------------------------------------------------------------------------- |
 | 專屬後端 | `deepseek`、`coarena` | 端點與預設模型都寫死了，選了就能用；DeepSeek 還多兩個服務端工具（`deepseek_web_search`、`deepseek_read_url`）。GUI 下拉選單標為「推薦」 |
-| 通用後端 | `providers` 裡的任何一個 | 只要 `base_url` + `model`（本機服務可不填 `api_key`）。OpenRouter、Ollama、LM Studio、Groq、Together 都走這條 |
+| 通用後端 | `providers` 裡的任何一個   | 只要 `base_url` + `model`（本機服務可不填 `api_key`）。OpenRouter、Ollama、LM Studio、Groq、Together 都走這條      |
 
 通用供應商範例：
 
@@ -255,8 +256,8 @@ podman\podman.exe machine rm -f podman-machine-default
 "backend": "generic:ollama"
 ```
 
-> 舊版的 `"backend": "generic"` + `"generic_provider": "ollama"` 在啟動時會自動合併成
-> `"backend": "generic:ollama"` 並移除 `generic_provider`。GUI 或 CLI 切換後端時也會直接
+> 舊版的 `"backend": "generic"` + `"generic_provider": "ollama"` 在啟動時會自動合併成  
+> `"backend": "generic:ollama"` 並移除 `generic_provider`。GUI 或 CLI 切換後端時也會直接  
 > 寫入這個欄位，下次啟動沿用。
 
 > **從舊版升級**：早期 `openrouter`／`ollama`／`lmstudio` 是獨立後端，各自有頂層設定節點。現在啟動時會自動把它們搬進 `providers`（`host` 會補上 `/v1` 變成 `base_url`），並把 `backend` 改成 `generic`，金鑰與模型都保留。指令 `後端 ollama` 也還能用，會自動指定供應商。
@@ -269,9 +270,9 @@ podman\podman.exe machine rm -f podman-machine-default
 
 - GUI：`[思考]` 與 `模型：` 逐字浮現（`show_thinking` 可關掉思考部分）
 - CLI：終端機即時印出
-- 收到的 `data:` 片段照樣會黏回一整包回應（含工具呼叫的 `arguments` 分片累加），
+- 收到的 `data:` 片段照樣會黏回一整包回應（含工具呼叫的 `arguments` 分片累加），  
   上層的訊息解析與工具執行不必知道自己是不是串流來的
-- 後端若無視 `stream` 直接回一整包 JSON（Content-Type 不是 `text/event-stream`），
+- 後端若無視 `stream` 直接回一整包 JSON（Content-Type 不是 `text/event-stream`），  
   會自動走非串流路徑，不影響相容性
 
 舊的 `stream` 設定已不需要（永遠開啟）。
@@ -280,11 +281,11 @@ podman\podman.exe machine rm -f podman-machine-default
 
 三種把圖片交給模型的方式，都在圖形介面裡：
 
-| 方式 | 操作 |
-|---|---|
+| 方式 | 操作                              |
+| -- | ------------------------------- |
 | 貼上 | 截圖後在輸入框按 `Ctrl+V`（剪貼簿有圖就自動變成附件） |
-| 選檔 | 點輸入列右側「圖片」，開系統原生選檔視窗（可多選） |
-| 拖放 | 把圖片檔直接拖進視窗；拖資料夾則是切換工作目錄 |
+| 選檔 | 點輸入列右側「圖片」，開系統原生選檔視窗（可多選）       |
+| 拖放 | 把圖片檔直接拖進視窗；拖資料夾則是切換工作目錄         |
 
 圖片會以 `data:image/png;base64,...` 內嵌，請求時組成 OpenAI 多模態陣列：
 
@@ -303,6 +304,7 @@ Ollama 原生 `/api/chat` 不吃這種格式，會自動拆成 `content`（字�
 - 支援 PNG／JPEG／GIF／WebP，靠檔頭判斷而不是副檔名
 - 圖片不會寫進 `sessions.json`：一張截圖的 base64 就上 MB，存下去會讓存檔爆掉；重開後圖片消失，但文字脈絡仍在
 - 模型本身要看得懂圖（例如 `qwen2.5vl`、`llava`、`gpt-4o` 這類），純文字模型收到圖只會忽略或報錯
+
 
 ## 沙箱映像
 
@@ -453,6 +455,8 @@ GUI 的設定列有「教學」下拉，切換後**下一個請求就生效**（
 
 - 每個會話一份，切換會話互不干擾
 - **使用者沒命名就自動用天干**：甲、乙、丙…超過十個接 甲2、乙2
+|  |  |
+| --- | --- |
 - 檔名會濾掉 `\ / : * ? " < > |` 等 Windows 不接受的字元，並限長 40 字
 - 空談資不建檔；清空後舊檔會自動刪除
 - 刪除會話時一併刪掉對應的談資檔

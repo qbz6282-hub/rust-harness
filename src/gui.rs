@@ -1062,9 +1062,8 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
                 .unwrap_or_else(|| (vec![會話::新("預設會話")], 0));
             let 已恢復 = !會話集.is_empty() && 會話集.iter().any(|s| !s.訊息.is_empty() || !s.談資.is_empty());
             let mut 系統提示詞 = String::new();
-            if let Err(e) = rt.block_on(adapter::確保本機引擎執行中(&*適配器)) {
-                推送(&回報送, &上下文, 回報::一行(format!("[警告] {}", e)));
-            }
+            // 不在啟動時喚醒本機引擎（ling_server / qwen_sft_server）：
+            // 等使用者真的切換到那個供應商（見 指令::切換後端）或第一次送出訊息（見 adapter::寄柬）時才啟動。
 
             // 啟動時的能力探測也是異步，但在這裡用 block_on 完全沒問題，因為這條執行緒本來就專門負責等待，不是畫圖的主執行緒。
             rt.block_on(adapter::預備工具能力(&用戶, &mut *適配器));
@@ -1126,6 +1125,7 @@ async fn 處理指令(
     match 指令 {
         指令::對話(文字, 圖片) => {
             推送(回報送, ctx, 回報::勞形(true));
+            adapter::設停止(false); // 新的請求開始，清掉上次的停止旗標
             let 會話 = &mut 會話集[*目前];
             // 模型自主模式：先把模型可能改過的紀錄讀回來，再疊上這次的訊息
             if 模型管上下文() {
@@ -1166,6 +1166,10 @@ async fn 處理指令(
             let mut 狀態雜湊: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
 
             '對話: for 第幾步 in 0..=最大工具步數 {
+                if adapter::已停止() {
+                    推送(回報送, ctx, 回報::一行("[系統] 已停止（機關停擺）".into()));
+                    break '對話;
+                }
                 // 每次迴圈都重新從最新「上下文」組裝請求，模型才看得到上一步的工具結果
                 let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
                     上下文.clone()
@@ -1216,11 +1220,25 @@ async fn 處理指令(
                 let 緩衝字段 = match 緩衝字段 {
                     Ok(b) => b,
                     Err(e) => {
-                        推送(回報送, ctx, 回報::一行(format!("[錯誤] 請求失敗：{}", e)));
-                        上下文.pop();
+                        if adapter::已停止() {
+                            推送(回報送, ctx, 回報::一行("[系統] 已停止（機關停擺）".into()));
+                        } else {
+                            推送(回報送, ctx, 回報::一行(format!("[錯誤] 請求失敗：{}", e)));
+                            上下文.pop();
+                        }
                         break;
                     }
                 };
+                // 串流途中被「機關停擺」打斷：保留已收到的部分進上下文，不執行工具
+                if adapter::已停止() {
+                    推送(回報送, ctx, 回報::一行("[系統] 已停止（機關停擺），保留已生成的部分".into()));
+                    if let Ok(響應) = serde_json::from_slice::<對話響應>(&緩衝字段)
+                        && let Some(首選) = 響應.choices.into_iter().next()
+                    {
+                        上下文.push(首選.訊息.轉為永久所有權());
+                    }
+                    break '對話;
+                }
 
                 let 響應: 對話響應 = match serde_json::from_slice(&緩衝字段) {
                     Ok(r) => r,
@@ -2576,9 +2594,8 @@ impl eframe::App for GuiApp {
                     self.送出();
                 }
 
-                // 按鈕固定在右側，給它明確的寬度與高度；忙碌時整組禁用（自動灰掉）
-                let 還沒送出 = !self.忙碌;
-                ui.add_enabled_ui(還沒送出, |ui| {
+                // 按鈕固定在右側：圖片鈕忙碌時禁用；送出鈕同位置切換成「機關停擺」
+                ui.add_enabled_ui(!self.忙碌, |ui| {
                     if ui
                         .add_sized([圖片鈕寬, 38.0], egui::Button::new("圖片"))
                         .on_hover_text("選擇圖片檔（也可 Ctrl+V 貼上或直接拖放檔案）")
@@ -2586,13 +2603,21 @@ impl eframe::App for GuiApp {
                     {
                         self.選擇圖片檔(ui.ctx());
                     }
+                });
+                if self.忙碌 {
                     if ui
-                        .add_sized([按鈕寬, 38.0], egui::Button::new("送出"))
+                        .add_sized([按鈕寬, 38.0], egui::Button::new("機關停擺"))
+                        .on_hover_text("停止模型生成，保留已生成的部分")
                         .clicked()
                     {
-                        self.送出();
+                        adapter::設停止(true);
                     }
-                });
+                } else if ui
+                    .add_sized([按鈕寬, 38.0], egui::Button::new("送出"))
+                    .clicked()
+                {
+                    self.送出();
+                }
             });
 
             if self.忙碌 {
