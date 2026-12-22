@@ -112,25 +112,42 @@ fn 正規目錄(輸入: &str) -> String {
     }
 }
 
-/// 讀取目前線程的常駐記憶體（Working Set, MB）。
-/// Windows 用 tasklist，Linux 用 /proc/self/status，皆為零外部依賴。
+/// 讀取目前行程的常駐記憶體（Working Set, MB）。
+///
+/// Windows 直接呼叫 `K32GetProcessMemoryInfo`（微秒級）；
+/// 之前用 `tasklist` 子行程，這個函式在 UI 每一幀都會被呼叫，
+/// 等於每秒啟動 60 次 tasklist，整個介面會卡住——別改回去。
+/// Linux 用 /proc/self/status，皆為零外部依賴。
 #[allow(non_snake_case)]
 fn 目前記憶體MB() -> String {
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
-        let pid = std::process::id();
-        if let Ok(輸出) = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
-            .output()
-        {
-            let 文字 = String::from_utf8_lossy(&輸出.stdout);
-            // 抓最後一組雙引號內的字串（例如 "12,456 K"），不會被千分位逗號切斷
-            if let Some(欄) = 文字.trim().strip_suffix('"').and_then(|s| s.rsplit('"').next()) {
-                let 數字: String = 欄.chars().filter(|c| c.is_ascii_digit()).collect();
-                if let Ok(kb) = 數字.parse::<f64>() {
-                    return format!("{:.1} MB", kb / 1024.0);
-                }
+        #[repr(C)]
+        struct PROCESS_MEMORY_COUNTERS {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+        unsafe {
+            unsafe extern "system" {
+                fn GetCurrentProcess() -> *mut std::ffi::c_void;
+                fn K32GetProcessMemoryInfo(
+                    hProcess: *mut std::ffi::c_void,
+                    ppsmemCounters: *mut PROCESS_MEMORY_COUNTERS,
+                    cb: u32,
+                ) -> i32;
+            }
+            let mut 計數: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            計數.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut 計數, 計數.cb) != 0 {
+                return format!("{:.1} MB", 計數.WorkingSetSize as f64 / 1024.0 / 1024.0);
             }
         }
         "無法讀取".to_string()
@@ -2917,6 +2934,18 @@ pub fn 啟動() -> 結局<()> {
 #[cfg(test)]
 mod 測試 {
     use super::*;
+
+    #[test]
+    fn 記憶體讀取回傳MB格式() {
+        let 值 = 目前記憶體MB();
+        assert!(值.ends_with(" MB"), "應該回傳像 '12.3 MB' 的字串，實際：{}", 值);
+        // 兩次呼叫都很快（不能是開子行程那種量級）
+        let 起 = std::time::Instant::now();
+        for _ in 0..100 {
+            let _ = 目前記憶體MB();
+        }
+        assert!(起.elapsed().as_millis() < 200, "100 次讀取不該超過 200ms");
+    }
 
     #[test]
     fn 記憶合併與模型追加() {
