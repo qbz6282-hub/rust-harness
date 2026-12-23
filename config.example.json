@@ -4,7 +4,10 @@
     "bg": "#12141a",
     "panel": "#060b25",
     "shadow": "1",
-    "text": "#d157ce"
+    "text": "#d157ce",
+    "gradient": "0",
+    "gradient_to": "#2a2f45",
+    "bg_image": ""
   },
   "backend": "openrouter",
   "teaching_mode": "answer",

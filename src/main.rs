@@ -402,7 +402,7 @@ fn main() -> 結局<()> {
 async fn 命令列模式() -> 結局<()> {
     let 用戶 = Client::new();
     let 證據路徑 = 證據路徑();
-    let mut 上下文: Vec<Message<'static>> = Vec::new();
+    let mut 上下文: Vec<Message<'static>> = vec![Message::起會("system", adapter::自我驗證提示)];
     // 「圖 <路徑>」先存起來，下一則訊息一起送出
     let mut 待送圖片: Vec<String> = Vec::new();
     let (初始種類, 初始供應商) = 讀取後端選擇();
@@ -552,8 +552,9 @@ async fn 命令列模式() -> 結局<()> {
             continue;
         }
         if 提示詞 == "清空" {
-            let 筆數 = 上下文.len();
+            let 筆數 = 上下文.len().saturating_sub(1);
             上下文.clear();
+            上下文.push(Message::起會("system", adapter::自我驗證提示));
             println!("[系統] 已清空 {} 則對話紀錄", 筆數);
             continue;
         }

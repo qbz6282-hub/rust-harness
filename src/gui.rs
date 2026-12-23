@@ -281,13 +281,18 @@ fn 字轉色(字: &str) -> Option<egui::Color32> {
 
 /// 全域配色。原本只有「白底黑字／黑底白字」兩種，這裡讓背景、面板、文字、
 /// 強調色與陰影都能調，並且會寫回 config.json。
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct 外觀設定 {
     背景: egui::Color32,
     面板: egui::Color32,
     文字: egui::Color32,
     強調: egui::Color32,
     陰影: bool,
+    /// 漸層背景：由 背景 漸變到 漸層迄
+    漸層: bool,
+    漸層迄: egui::Color32,
+    /// 背景圖片路徑（None＝不使用）
+    背景圖: Option<String>,
 }
 
 impl Default for 外觀設定 {
@@ -299,6 +304,9 @@ impl Default for 外觀設定 {
             文字: egui::Color32::from_rgb(0xc6, 0xe8, 0xee),
             強調: egui::Color32::from_rgb(0x4a, 0x9e, 0x69),
             陰影: true,
+            漸層: false,
+            漸層迄: egui::Color32::from_rgb(0x2a, 0x2f, 0x45),
+            背景圖: None,
         }
     }
 }
@@ -315,7 +323,9 @@ impl 外觀設定 {
         } else {
             egui::Visuals::light()
         };
-        v.panel_fill = self.背景;
+        // 有漸層或背景圖時，面板要透明才看得到底下的背景層
+        let 有背景 = self.漸層 || self.背景圖.is_some();
+        v.panel_fill = if 有背景 { egui::Color32::TRANSPARENT } else { self.背景 };
         v.window_fill = self.面板;
         v.extreme_bg_color = self.面板;
         v.faint_bg_color = 混色(self.背景, self.文字, 0.06);
@@ -356,12 +366,16 @@ impl 外觀設定 {
             let 字 = adapter::設定值("appearance", 鍵, "", "");
             字轉色(&字).unwrap_or(原)
         };
+        let 圖 = adapter::設定值("appearance", "bg_image", "", "");
         Self {
             背景: 讀("bg", 預設.背景),
             面板: 讀("panel", 預設.面板),
             文字: 讀("text", 預設.文字),
             強調: 讀("accent", 預設.強調),
             陰影: adapter::設定值("appearance", "shadow", "", "1") != "0",
+            漸層: adapter::設定值("appearance", "gradient", "", "0") != "0",
+            漸層迄: 讀("gradient_to", 預設.漸層迄),
+            背景圖: if 圖.trim().is_empty() { None } else { Some(圖) },
         }
     }
 
@@ -371,26 +385,31 @@ impl 外觀設定 {
         adapter::設值("appearance", "text", &色轉字(self.文字));
         adapter::設值("appearance", "accent", &色轉字(self.強調));
         adapter::設值("appearance", "shadow", if self.陰影 { "1" } else { "0" });
+        adapter::設值("appearance", "gradient", if self.漸層 { "1" } else { "0" });
+        adapter::設值("appearance", "gradient_to", &色轉字(self.漸層迄));
+        adapter::設值(
+            "appearance",
+            "bg_image",
+            self.背景圖.as_deref().unwrap_or(""),
+        );
     }
 }
 
-/// 單則訊息的額外樣式（選取後從浮動列指定）
-#[derive(Clone, Copy, Default)]
-struct 訊息樣式 {
-    顏色: Option<egui::Color32>,
-    陰影: bool,
+/// 讀取背景圖片成 egui 貼圖。太大的圖會縮到寬 1920 以內，省記憶體。
+fn 載入背景貼圖(ctx: &egui::Context, 路徑: &str) -> Option<egui::TextureHandle> {
+    let 圖 = image::open(路徑).ok()?.into_rgba8();
+    let (寬, 高) = 圖.dimensions();
+    let 圖 = if 寬 > 1920 {
+        let 新寬 = 1920u32;
+        let 新高 = ((高 as f32) * (新寬 as f32 / 寬 as f32)).round().max(1.0) as u32;
+        image::imageops::resize(&圖, 新寬, 新高, image::imageops::FilterType::Triangle)
+    } else {
+        圖
+    };
+    let (寬, 高) = 圖.dimensions();
+    let 色彩圖 = egui::ColorImage::from_rgba_unmultiplied([寬 as usize, 高 as usize], 圖.as_raw());
+    Some(ctx.load_texture("背景圖", 色彩圖, egui::TextureOptions::LINEAR))
 }
-
-/// 浮動列上的色票
-const 色票: [(&str, egui::Color32); 7] = [
-    ("紅", egui::Color32::from_rgb(0xff, 0x7b, 0x72)),
-    ("橙", egui::Color32::from_rgb(0xff, 0xa9, 0x4d)),
-    ("黃", egui::Color32::from_rgb(0xff, 0xd9, 0x3d)),
-    ("綠", egui::Color32::from_rgb(0x5a, 0xd6, 0x8a)),
-    ("藍", egui::Color32::from_rgb(0x5a, 0xb8, 0xff)),
-    ("紫", egui::Color32::from_rgb(0xc0, 0x8c, 0xff)),
-    ("滾木", egui::Color32::from_rgb(0x8b, 0xe4, 0x69)),
-];
 
 enum 指令 {
     /// 文字 + 圖片資料網址（data:image/...;base64,...）
@@ -1028,6 +1047,11 @@ fn 組裝系統提示詞(
             談資檔名(會話名)
         ));
     }
+    // 自我驗證：寫完程式要自己跑起來看錯誤，不要只回「應該可以了」
+    if !出.is_empty() {
+        出.push_str("\n\n");
+    }
+    出.push_str(adapter::自我驗證提示);
     出
 }
 
@@ -1617,12 +1641,8 @@ pub struct GuiApp {
     /// 全域配色
     外觀: 外觀設定,
     顯示外觀窗: bool,
-    /// 單則訊息的額外樣式，key 是聊天記錄的索引
-    訊息樣式: std::collections::BTreeMap<usize, 訊息樣式>,
-    /// 使用者剛選取了哪一則訊息（用來決定浮動樣式列要作用在誰身上）
-    選取訊息: Option<usize>,
-    /// 浮動樣式列的顯示位置
-    樣式列位置: Option<egui::Pos2>,
+    /// 背景圖片快取：(路徑, 貼圖)。路徑沒變就不重新解碼
+    背景圖快取: Option<(String, egui::TextureHandle)>,
     聊天記錄: Vec<String>,
     狀態列: String,
     忙碌: bool,
@@ -1701,9 +1721,7 @@ impl GuiApp {
             附件訊息: String::new(),
             外觀,
             顯示外觀窗: false,
-            訊息樣式: std::collections::BTreeMap::new(),
-            選取訊息: None,
-            樣式列位置: None,
+            背景圖快取: None,
             聊天記錄: vec![format!("[系統] 中文字型：{}\n", 字型), 環境摘要],
             狀態列: "正在初始化…".into(),
             忙碌: false,
@@ -1817,6 +1835,71 @@ impl GuiApp {
             self.目錄訊息 = format!("已切換：{}", 顯示);
             self.瀏覽路徑 = 顯示;
             self.已列路徑.clear();
+        }
+    }
+
+    /// 畫全域背景：圖片優先，其次漸層；都沒開就交給 panel_fill 的純色。
+    fn 畫背景(&mut self, ctx: &egui::Context) {
+        let 矩形 = ctx.content_rect();
+        if 矩形.width() <= 0.0 || 矩形.height() <= 0.0 {
+            return;
+        }
+        let 畫家 = ctx.layer_painter(egui::LayerId::background());
+
+        if let Some(路徑) = self.外觀.背景圖.clone() {
+            let 需要載入 = self
+                .背景圖快取
+                .as_ref()
+                .map(|(舊, _)| 舊 != &路徑)
+                .unwrap_or(true);
+            if 需要載入 {
+                self.背景圖快取 = 載入背景貼圖(ctx, &路徑).map(|t| (路徑.clone(), t));
+                if self.背景圖快取.is_none() {
+                    // 載入失敗：清掉設定，免得每幀都重試
+                    self.外觀.背景圖 = None;
+                    self.外觀.存檔();
+                    ctx.request_repaint();
+                }
+            }
+            if let Some((_, 貼圖)) = &self.背景圖快取 {
+                let [圖寬, 圖高] = 貼圖.size();
+                let (圖寬, 圖高) = (圖寬 as f32, 圖高 as f32);
+                let (視寬, 視高) = (矩形.width(), 矩形.height());
+                // cover-fit：保持比例填滿畫面，置中裁切
+                let 縮放 = (視寬 / 圖寬).max(視高 / 圖高);
+                let 可視寬 = (視寬 / (圖寬 * 縮放)).min(1.0);
+                let 可視高 = (視高 / (圖高 * 縮放)).min(1.0);
+                let u0 = (1.0 - 可視寬) / 2.0;
+                let v0 = (1.0 - 可視高) / 2.0;
+                let uv = egui::Rect::from_min_max(
+                    egui::pos2(u0, v0),
+                    egui::pos2(u0 + 可視寬, v0 + 可視高),
+                );
+                畫家.image(貼圖.id(), 矩形, uv, egui::Color32::WHITE);
+                // 半透明遮罩：讓文字在圖片上仍看得清楚
+                let 罩 = egui::Color32::from_rgba_unmultiplied(
+                    self.外觀.背景.r(),
+                    self.外觀.背景.g(),
+                    self.外觀.背景.b(),
+                    150,
+                );
+                畫家.rect_filled(矩形, 0.0, 罩);
+                return;
+            }
+        }
+
+        if self.外觀.漸層 {
+            let 起 = self.外觀.背景;
+            let 迄 = self.外觀.漸層迄;
+            let 中 = 混色(起, 迄, 0.5);
+            let mut 網格 = egui::Mesh::default();
+            網格.colored_vertex(矩形.left_top(), 起);
+            網格.colored_vertex(矩形.right_top(), 中);
+            網格.colored_vertex(矩形.right_bottom(), 迄);
+            網格.colored_vertex(矩形.left_bottom(), 中);
+            網格.add_triangle(0, 1, 2);
+            網格.add_triangle(0, 2, 3);
+            畫家.add(egui::Shape::mesh(網格));
         }
     }
 
@@ -1945,6 +2028,7 @@ impl eframe::App for GuiApp {
     /// 第二階段：只負責繪製。傳入的 Ui 沒有 margin，需自行包 Panel。
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let 可以送出 = self.待送出;
+        self.畫背景(ui.ctx());
 
         egui::Panel::top("設定列").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -2188,8 +2272,6 @@ impl eframe::App for GuiApp {
                 }
                 if ui.add_enabled(!self.忙碌, egui::Button::new("清空對話")).clicked() {
                     self.聊天記錄.clear();
-                    self.訊息樣式.clear();
-                    self.選取訊息 = None;
                     let _ = self.指令送.send(指令::清空);
                 }
 
@@ -2665,6 +2747,7 @@ impl eframe::App for GuiApp {
                                     文字: egui::Color32::from_rgb(0x4a, 0xf0, 0x9a),
                                     強調: egui::Color32::from_rgb(0x00, 0xff, 0x9c),
                                     陰影: true,
+                                    ..外觀設定::default()
                                 },
                             ),
                             (
@@ -2675,6 +2758,7 @@ impl eframe::App for GuiApp {
                                     文字: egui::Color32::from_rgb(0x2b, 0x26, 0x1e),
                                     強調: egui::Color32::from_rgb(0xb4, 0x62, 0x2a),
                                     陰影: true,
+                                    ..外觀設定::default()
                                 },
                             ),
                             (
@@ -2685,6 +2769,7 @@ impl eframe::App for GuiApp {
                                     文字: egui::Color32::from_rgb(0xdf, 0xe7, 0xf2),
                                     強調: egui::Color32::from_rgb(0x5a, 0xa9, 0xff),
                                     陰影: true,
+                                    ..外觀設定::default()
                                 },
                             ),
                         ] {
@@ -2718,6 +2803,36 @@ impl eframe::App for GuiApp {
                         .inner;
                     let _ = 改了;
                     套用 |= ui.checkbox(&mut self.外觀.陰影, "視窗與彈窗陰影").changed();
+                    ui.separator();
+                    ui.label(egui::RichText::new("背景進階").strong());
+                    套用 |= ui
+                        .checkbox(&mut self.外觀.漸層, "漸層背景（背景色 → 漸層終點色）")
+                        .changed();
+                    ui.horizontal(|ui| {
+                        ui.label("漸層終點");
+                        套用 |= ui.color_edit_button_srgba(&mut self.外觀.漸層迄).changed();
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("選擇背景圖片…").clicked() {
+                            if let Some(路徑) = rfd::FileDialog::new()
+                                .set_title("選擇背景圖片")
+                                .add_filter("圖片", &["png", "jpg", "jpeg", "bmp", "webp"])
+                                .pick_file()
+                            {
+                                self.外觀.背景圖 = Some(路徑.to_string_lossy().to_string());
+                                套用 = true;
+                                存檔 = true;
+                            }
+                        }
+                        if self.外觀.背景圖.is_some() && ui.button("移除背景圖片").clicked() {
+                            self.外觀.背景圖 = None;
+                            套用 = true;
+                            存檔 = true;
+                        }
+                    });
+                    if let Some(路徑) = &self.外觀.背景圖 {
+                        ui.label(egui::RichText::new(format!("背景圖：{}", 路徑)).small().weak());
+                    }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui.button("套用並記住").clicked() {
@@ -2733,7 +2848,7 @@ impl eframe::App for GuiApp {
                     ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new(
-                            "提示：在聊天區拖曳選取文字，放開後會出現上色工具列。",
+                            "背景圖片會自動裁切填滿視窗，並加上半透明遮罩以保持文字可讀。",
                         )
                         .small()
                         .weak(),
@@ -2752,147 +2867,12 @@ impl eframe::App for GuiApp {
                 .stick_to_bottom(true)
                 .auto_shrink([false; 2])
                 .show(ui, |ui| {
-                    // 迴圈內不能直接改 self（借用了聊天記錄），先收集再套用
-                    let mut 新選取: Option<(usize, egui::Pos2)> = None;
-                    let mut 待套樣式: Option<(usize, 訊息樣式)> = None;
-                    for (序, 行) in self.聊天記錄.iter().enumerate() {
-                        let 樣式 = self.訊息樣式.get(&序).copied().unwrap_or_default();
-                        let mut 文字 = egui::RichText::new(行);
-                        if let Some(色) = 樣式.顏色 {
-                            文字 = 文字.color(色);
-                        }
-                        let 標籤 = egui::Label::new(文字).selectable(true);
-                        let 回應 = if 樣式.陰影 {
-                            egui::Frame::new()
-                                .fill(混色(self.外觀.背景, self.外觀.文字, 0.08))
-                                .inner_margin(egui::Margin::symmetric(8, 5))
-                                .corner_radius(6)
-                                .show(ui, |ui| ui.add(標籤))
-                                .inner
-                        } else {
-                            ui.add(標籤)
-                        };
-                        // 拖曳選取後放開 → 記住是哪一則、在哪裡彈出工具列
-                        if 回應.drag_stopped()
-                            && let Some(位) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                                新選取 = Some((序, 位));
-                            }
-                        // 右鍵也能叫出同一組選項（不想拖曳時的替代路徑）
-                        回應.context_menu(|ui| {
-                            ui.label(egui::RichText::new("文字顏色").small().weak());
-                            ui.horizontal(|ui| {
-                                for (名, 色) in 色票 {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new("●").color(色).size(16.0),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .on_hover_text(名)
-                                        .clicked()
-                                    {
-                                        待套樣式 = Some((
-                                            序,
-                                            訊息樣式 {
-                                                顏色: Some(色),
-                                                ..樣式
-                                            },
-                                        ));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            let mut 影 = 樣式.陰影;
-                            if ui.checkbox(&mut 影, "加上陰影底色").changed() {
-                                待套樣式 = Some((
-                                    序,
-                                    訊息樣式 {
-                                        陰影: 影,
-                                        ..樣式
-                                    },
-                                ));
-                            }
-                            if ui.button("恢復原樣").clicked() {
-                                待套樣式 = Some((序, 訊息樣式::default()));
-                                ui.close();
-                            }
-                        });
+                    for 行 in self.聊天記錄.iter() {
+                        ui.add(egui::Label::new(egui::RichText::new(行)).selectable(true));
                         ui.add_space(3.0);
-                    }
-                    if let Some((序, 位)) = 新選取 {
-                        self.選取訊息 = Some(序);
-                        self.樣式列位置 = Some(位);
-                    }
-                    if let Some((序, 樣式)) = 待套樣式 {
-                        if 樣式.顏色.is_none() && !樣式.陰影 {
-                            self.訊息樣式.remove(&序);
-                        } else {
-                            self.訊息樣式.insert(序, 樣式);
-                        }
                     }
                 });
         });
-
-        // ---- 選取後的浮動樣式列 ----
-        if let (Some(序), Some(位)) = (self.選取訊息, self.樣式列位置) {
-            let 目前 = self.訊息樣式.get(&序).copied().unwrap_or_default();
-            let mut 關閉 = false;
-            let mut 套用: Option<訊息樣式> = None;
-            egui::Area::new(egui::Id::unique("樣式浮動列"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(egui::pos2(
-                    位.x.clamp(8.0, ui.ctx().content_rect().width() - 260.0),
-                    (位.y - 46.0).max(8.0),
-                ))
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("顏色").small().weak());
-                            for (名, 色) in 色票 {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("●").color(色).size(16.0),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text(名)
-                                    .clicked()
-                                {
-                                    套用 = Some(訊息樣式 {
-                                        顏色: Some(色),
-                                        ..目前
-                                    });
-                                }
-                            }
-                            ui.separator();
-                            let mut 影 = 目前.陰影;
-                            if ui.checkbox(&mut 影, "陰影").changed() {
-                                套用 = Some(訊息樣式 { 陰影: 影, ..目前 });
-                            }
-                            if ui.button("重設").clicked() {
-                                套用 = Some(訊息樣式::default());
-                            }
-                            if ui.button("滾木").clicked() {
-                                關閉 = true;
-                            }
-                        });
-                    });
-                });
-            if let Some(新) = 套用 {
-                if 新.顏色.is_none() && !新.陰影 {
-                    self.訊息樣式.remove(&序);
-                } else {
-                    self.訊息樣式.insert(序, 新);
-                }
-                關閉 = true;
-            }
-            if 關閉 {
-                self.選取訊息 = None;
-                self.樣式列位置 = None;
-            }
-        }
 
     }
 }
@@ -3149,8 +3129,14 @@ mod 測試 {
 
     #[test]
     fn 空談資不注入標籤() {
-        assert_eq!(組裝系統提示詞("你是助手", "   ", 0, "甲", false), "你是助手");
-        assert_eq!(組裝系統提示詞("", "", 0, "甲", false), "");
+        let 無談資 = 組裝系統提示詞("你是助手", "   ", 0, "甲", false);
+        assert!(!無談資.contains("<shared_memory>"));
+        assert!(無談資.starts_with("你是助手"));
+        // 自我驗證提示一定會附上，即使沒有系統提示詞與談資
+        assert!(無談資.contains("【自我驗證】"));
+        let 空 = 組裝系統提示詞("", "", 0, "甲", false);
+        assert!(空.contains("【自我驗證】"));
+        assert!(!空.contains("<shared_memory>"));
     }
 
     #[test]

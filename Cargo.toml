@@ -18,7 +18,7 @@ egui = "0.37"
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 encoding_rs = "0.8"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 [profile.release]
 opt-level = "z"     # 優化二進位體積與快取局部性
 lto = true          # 全程式連結期優化，移除未使用的死碼
