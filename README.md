@@ -1,17 +1,51 @@
 # 馭笈 · yu4ji
 
-**一個 7 MB 的單檔 AI 代理程式。免安裝、免 Node、免 Python、免 Docker。**
+**一個給「裝不了開發環境的電腦」用的 AI 編程助手。單一 exe（約 7 MB），免安裝、免 Node、免 Python、免 Docker。**
 
 [English](README.en.md) · 繁體中文
 
 下載 zip → 解壓 → 雙擊 exe → 填入 API Key → 開始用。
 
-> 給「裝不了開發環境的電腦」用的 AI 編程助手 —— 學校機房、公用電腦、公司限制權限的機器。  
-> 不用管理員權限，不會在你電腦上留下 Python 虛擬環境。
-
-
-
 ![示範](docs/demo.gif)
+
+## 一句話說明
+
+**你跟它說想做什麼，它會自己讀寫檔案、執行命令、看錯誤訊息、再修正——不是只會聊天的 AI，是真的會動手做事的助教。**
+
+「馭」是駕馭，「笈」是書箱——把模型與工具收進一只可攜的箱子裡，讓它聽話地幹活。
+
+## 30 秒看懂
+
+> **你**：幫我寫一個 Arduino 程式，讓 LED 每秒閃一次
+>
+> **馭笈**：
+> 1. `[工具] write_file` → 建立 `Blink.ino`
+> 2. `[工具] bash` → `arduino-cli compile` → 錯誤：少了一個分號
+> 3. `[工具] edit_file` → 補上分號
+> 4. `[工具] bash` → 編譯成功
+> 5. **模型**：完成了，並說明程式怎麼運作
+
+畫面就是一個視窗：中間是對話，可以看到它每一步用了哪個工具、結果如何。畫面下方是輸入框，上方是後端、教學模式、思考等開關。
+
+## 它解決什麼問題？
+
+| 一般電腦上的狀況 | 馭笈的做法 |
+|---|---|
+| 學校機房不能裝 VS Code、Python、Docker | **一個 exe 解壓就能跑**，不用安裝 |
+| 沒有管理員權限 | 不需要 |
+| AI 只能聊天，不能改你的檔案 | 它**直接讀寫你的工作資料夾**、執行命令、自己修錯 |
+| 怕 AI 亂刪東西 | 高風險操作（刪除、燒錄、symlink…）要**你親手按確認**才會執行 |
+| 老師怕學生用 AI 抄作業 | **教學模式**（講解／提示／答案）＋提示次數統計＋匯出報告 |
+
+## 給誰用
+
+- **學生**：在學校電腦上寫程式、做 Arduino／ESP32 專題——用中文說需求，它動手做，出錯自己修。
+- **老師**：切到「提示」或「講解」模式，AI 就不直接給程式碼而是引導學生；匯出報告能看到學生用了幾次提示、清空過幾次。
+- **任何在受控電腦上想用 AI 的人**：不用裝環境，解壓即用。
+
+**不適合**：已經裝好 VS Code 的開發者——直接用 Cline 更強。
+
+## 和類似工具比較
 
 |         | 馭笈              | Cline          | OpenHands | Aider        |
 | ------- | --------------- | -------------- | --------- | ------------ |
@@ -22,20 +56,13 @@
 | 沙箱隔離    | ✅ Podman / 本機可切 | ❌              | ✅         | ❌            |
 | MCP 支援  | ✅               | ✅              | ✅         | 部分           |
 
-**適合**：在學校機房、圖書館電腦、或公司受控機器上想用 AI 寫程式的人。  
-**不適合**：已經裝好 VS Code 的開發者 —— 直接用 Cline 更強。
-
----
-
-以 Rust 從零建構的 AI 代理執行框架，不依賴任何第三方 AI SDK，直接實作多後端協議適配、原子化工具原語與容器隔離沙箱。
-
-「馭」是駕馭，「笈」是書箱——把模型與工具收進一只可攜的箱子裡，讓它聽話地幹活。
-
 ## 快速開始（3 步）
 
-1. 到 [Releases](https://github.com/qbz6282-hub/rust-/releases/latest) 下載 `*-windows-x64.zip`（輕量版 3 MB，完整版 65 MB 含 Git Bash 與 arduino-cli）
-2. 解壓到任意資料夾，把 `config.example.json` 複製成 `config.json`
-3. 在 `config.json` 填入 `api_key`（或用 Ollama 指向 `http://127.0.0.1:11434/v1`），雙擊 `coding_tools.exe`
+1. 到 [Releases](https://github.com/qbz6282-hub/rust-harness/releases) 下載：
+   - `coding_tools-vX.Y.Z-windows-x64.zip`（**一般版**，3 MB）
+   - `coding_tools-vX.Y.Z-windows-x64-full.zip`（**完整版**，65 MB，含可攜 Git Bash 與 arduino-cli）
+2. 解壓到任意資料夾
+3. 打開 `config.json` 填入 `api_key`（或把 `backend` 設成 `generic:ollama` 用本機 Ollama），雙擊 `coding_tools.exe`
 
 > 完整版解壓後自帶可攜 Git Bash 與 arduino-cli，連 Git 都不用另外裝。
 
@@ -43,7 +70,11 @@
 
 - **後端分兩類**：`deepseek`、`coarena` 是為本專案調過的專屬後端（下拉選單標為「推薦」）；其餘全部走通用後端，只要在 `config.json` 的 `providers` 填 `base_url` + `api_key` + `model`，OpenRouter、Ollama、LM Studio、Groq、Together… 都是同一條路
 - **多模態**：Ctrl+V 直接貼上截圖、拖放圖片、系統原生選檔，圖片以 OpenAI 多模態格式送出
-- **六大原子工具**：`bash`、`read_file`、`write_file`、`edit_file`、`web_search`、`fetch_url`，模型可自主呼叫並依錯誤回饋進行多輪自我修正（上限 6 步）
+- **七大原子工具**：`bash`、`read_file`、`write_file`、`edit_file`、`update_memory`、`web_search`、`fetch_url`，模型可自主呼叫並依錯誤回饋進行多輪自我修正（上限 6 步）
+- **流式輸出**：模型邊生成邊顯示；運行中可隨時按「機關停擺」停止並保留已生成的部分
+- **思考模式**：`auto`／`on`／`off` 三態，可顯示或隱藏模型的思維鏈（`show_thinking`）
+- **教學防護**：狀態雜湊偵測（重複動作／錯誤兩次即中斷並切換提示模式）、高風險操作人工確認（刪除、燒錄、編碼繞過、symlink）
+- **匯出報告**：含本輪提示次數、累計提示次數、重置紀錄（清空對話不歸零）
 - **MCP 客戶端**：讀 `config.json` 的 `mcp_servers` 啟動任意 MCP 伺服器（stdio 傳輸），工具自動以 `mcp__<伺服器>__<工具>` 併入清單；自製約 350 行、不依賴官方 SDK，二進位幾乎不增體積
 - **精確編輯**：`edit_file` 用 `old_string` / `new_string` 取代片段，改大檔案不必重寫整份，省 token 且不易改壞未動到的部分
 - **上下文裁剪**：送出前估算字元量，超出 `context_budget_chars` 就從最舊的「整輪對話」開始丟，避免長對話爆窗（不會拆散 `tool_calls` 與其 `tool` 回覆）
@@ -127,11 +158,10 @@ cp config.example.json config.json   # 填入 API 金鑰
 
 ### 發行包差異
 
-| 檔案                                           | 內容                                 | 解壓後    | 適合誰                        |
-| -------------------------------------------- | ---------------------------------- | ------ | -------------------------- |
-| `coding_tools-vX.Y.Z-windows-x64.zip`        | exe + `config.json` + `README.txt` | 7 MB   | 已經有 WSL／Podman／Git Bash 的人 |
-| `coding_tools-vX.Y.Z-windows-x64-podman.zip` | 同上 + 可攜版 `podman\`                 | 71 MB  | 不想另外裝 Podman 的人            |
-| `coding_tools-vX.Y.Z-windows-x64-full.zip`   | 同上 + `gitbash\`                    | 102 MB | **什麼都不想裝，解壓就能跑**           |
+| 檔案                                           | 內容                                                              | 解壓後    | 適合誰                        |
+| -------------------------------------------- | ----------------------------------------------------------------- | ------ | -------------------------- |
+| `coding_tools-vX.Y.Z-windows-x64.zip`（一般版）  | exe + `config.json`                                               | 3.3 MB | 已經有 WSL／Podman／Git Bash 的人 |
+| `coding_tools-vX.Y.Z-windows-x64-full.zip`   | 同上 + `podman\` + `gitbash\` + `tools\arduino-cli.exe`            | 65.5 MB | **什麼都不想裝，解壓就能跑**           |
 
 `gitbash\` 是從 Git for Windows 抽出來的最小執行環境（bash + coreutils + msys2 執行庫），已經去掉 git 本體與 ssh，所以只有 32 MB。
 
