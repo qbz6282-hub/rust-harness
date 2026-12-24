@@ -131,18 +131,12 @@ pub fn 執行狀態快照() -> Value {
 }
 
 // ---- 執行環境切換：作業系統(WSL/Windows) 與 沙箱(Podman/無) 兩獨立開關 ----
-fn 環境鎖() -> &'static Mutex<(bool, bool)> {
-    static E: OnceLock<Mutex<(bool, bool)>> = OnceLock::new();
-    E.get_or_init(|| {
-        let 用wsl = 設定布林("container", "use_wsl", "PODMAN_USE_WSL", true);
-        let 用podman = 設定布林("container", "use_podman", "PODMAN_USE", true);
-        Mutex::new((用wsl, 用podman))
-    })
-}
-
-/// 回傳 (是否用 WSL, 是否用 Podman)
+/// 回傳 (是否用 WSL, 是否用 Podman)。每次都讀 config 快取（外部改 config.json 也會生效）
 pub fn 環境狀態() -> (bool, bool) {
-    環境鎖().lock().map(|g| *g).unwrap_or((false, true))
+    (
+        設定布林("container", "use_wsl", "PODMAN_USE_WSL", true),
+        設定布林("container", "use_podman", "PODMAN_USE", true),
+    )
 }
 
 /// config.json 的位置：優先取執行檔旁的那份（發行包就是 exe + config.json 放一起），
@@ -197,18 +191,20 @@ pub fn 設值(節點: &str, 鍵: &str, 值: &str) {
             && 設值進(&mut 設定, 節點, 鍵, 值) {
                 // 這裡一定要寫回整份 `設定`，不能只寫該節點：
                 // 只寫節點會把 config.json 換成只剩那一小塊，其餘設定（含 API 金鑰）全部消失。
-                let _ = std::fs::write(
+                if std::fs::write(
                     設定檔位置(),
                     serde_json::to_string_pretty(&設定).unwrap_or_default(),
-                );
+                )
+                .is_ok()
+                {
+                    // 自己的寫入同步進快取，才不會被下一幀當成「外部修改」而觸發重載
+                    更新快取(設定);
+                }
             }
 }
 
 /// 切換環境並寫回 config.json（prototype 用，不做完整 config 重寫）
 pub fn 設環境(用wsl: bool, 用podman: bool) {
-    if let Ok(mut g) = 環境鎖().lock() {
-        *g = (用wsl, 用podman);
-    }
     if let Ok(文字) = std::fs::read_to_string(設定檔位置())
         && let Ok(mut 設定) = serde_json::from_str::<Value>(&文字) {
             if let Some(c) = 設定.as_object_mut() {
@@ -218,26 +214,70 @@ pub fn 設環境(用wsl: bool, 用podman: bool) {
                     co.insert("use_podman".into(), json!(用podman));
                 }
             }
-            let _ = std::fs::write(設定檔位置(), serde_json::to_string_pretty(&設定).unwrap_or_default());
+            if std::fs::write(設定檔位置(), serde_json::to_string_pretty(&設定).unwrap_or_default()).is_ok() {
+                更新快取(設定);
+            }
         }
 }
 
-fn 全域設定() -> &'static Value {
-    static 設定: OnceLock<Value> = OnceLock::new();
-    設定.get_or_init(|| {
-        std::fs::read_to_string(設定檔位置())
-            .ok()
-            .and_then(|文字| serde_json::from_str(&文字).ok())
-            .unwrap_or(json!({}))
+/// 設定快取：(config.json 的修改時間, 解析後的設定樹)。
+///
+/// 以前用 OnceLock 只讀一次——外部（記事本、其他程式）改了 config.json，
+/// 程式永遠看不到，要重啟才會生效。現在每次取用前比對修改時間，
+/// 檔案一變就重讀。
+fn 設定快取() -> &'static Mutex<(Option<std::time::SystemTime>, Value)> {
+    static 快取: OnceLock<Mutex<(Option<std::time::SystemTime>, Value)>> = OnceLock::new();
+    快取.get_or_init(|| {
+        let (時間, 值) = 讀設定檔();
+        Mutex::new((時間, 值))
     })
+}
+
+fn 讀設定檔() -> (Option<std::time::SystemTime>, Value) {
+    let 路徑 = 設定檔位置();
+    let 時間 = std::fs::metadata(路徑).ok().and_then(|m| m.modified().ok());
+    let 值 = std::fs::read_to_string(路徑)
+        .ok()
+        .and_then(|文字| serde_json::from_str(&文字).ok())
+        .unwrap_or_else(|| json!({}));
+    (時間, 值)
+}
+
+/// 把自己的寫入結果放進快取（連同新的修改時間），避免下一幀被誤判成外部修改
+fn 更新快取(設定: Value) {
+    let 時間 = std::fs::metadata(設定檔位置()).ok().and_then(|m| m.modified().ok());
+    if let Ok(mut 鎖) = 設定快取().lock() {
+        *鎖 = (時間, 設定);
+    }
+}
+
+/// 若 config.json 的修改時間跟快取不同就重讀；回傳 true 代表有重讀。
+pub fn 若設定已變更就重讀() -> bool {
+    let 路徑 = 設定檔位置();
+    let 新時間 = std::fs::metadata(路徑).ok().and_then(|m| m.modified().ok());
+    let Ok(mut 鎖) = 設定快取().lock() else {
+        return false;
+    };
+    if 鎖.0 == 新時間 {
+        return false;
+    }
+    let (時間, 值) = 讀設定檔();
+    *鎖 = (時間, 值);
+    true
+}
+
+/// 目前設定的快照（會先檢查檔案是否被改過）
+pub fn 設定快照() -> Value {
+    若設定已變更就重讀();
+    設定快取()
+        .lock()
+        .map(|g| g.1.clone())
+        .unwrap_or_else(|_| json!({}))
 }
 
 /// 取出 `config.json` 的 `mcp_servers` 節點，交給 mcp 模組啟動。
 pub fn mcp設定() -> Value {
-    全域設定()
-        .get("mcp_servers")
-        .cloned()
-        .unwrap_or(Value::Null)
+    設定快照().get("mcp_servers").cloned().unwrap_or(Value::Null)
 }
 
 fn 設定路徑(節點: &str, 鍵: &str) -> String {
@@ -253,7 +293,11 @@ pub fn 設定值(節點: &str, 鍵: &str, 環境鍵: &str, 預設: &str) -> Stri
     if let Ok(值) = env::var(環境鍵) {
         return 值;
     }
-    match 全域設定().pointer(&設定路徑(節點, 鍵)) {
+    若設定已變更就重讀();
+    let Ok(鎖) = 設定快取().lock() else {
+        return 預設.to_string();
+    };
+    match 鎖.1.pointer(&設定路徑(節點, 鍵)) {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Bool(b)) => b.to_string(),
         Some(Value::Number(n)) => n.to_string(),
@@ -343,6 +387,15 @@ pub fn 解析後端設定(字: &str) -> Option<(後端種類, String)> {
         return Some((後端種類::通用, 鍵.to_string()));
     }
     後端種類::解析(字).map(|種類| (種類, String::new()))
+}
+
+/// 目前 config.json 裡選的後端（不看命令列參數），給 GUI 熱重載用
+pub fn 目前後端選擇() -> (後端種類, String) {
+    let 字 = 設定值("", "backend", "AI_BACKEND", "generic");
+    match 解析後端設定(&字) {
+        Some((種類, 供應商)) => (種類, 供應商),
+        None => (後端種類::通用, String::new()),
+    }
 }
 
 /// 把（後端種類, 供應商）組成要寫進 config 的 `backend` 值
@@ -1228,12 +1281,13 @@ impl 後端適配器 for Coarena {
 /// 優先順序：後端專屬環境變數 -> 全域環境變數 AI_TOOLS
 /// -> config.json 後端欄位 -> config.json 全域欄位 -> auto
 fn 讀取策略(節點: &str, 環境鍵: &str) -> 工具策略 {
-    let 設定檔值 = 全域設定()
+    let 快照 = 設定快照();
+    let 設定檔值 = 快照
         .pointer(&設定路徑(節點, "tools"))
         .and_then(Value::as_str)
         .map(str::to_string)
         .or_else(|| {
-            全域設定()
+            快照
                 .pointer("/tools")
                 .and_then(Value::as_str)
                 .map(str::to_string)
@@ -1313,7 +1367,7 @@ pub fn 建立通用後端(供應商: &str) -> 結局<Box<dyn 後端適配器>> {
     let 最新: Value = std::fs::read_to_string(設定檔位置())
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| 全域設定().clone());
+        .unwrap_or_else(設定快照);
     let 節點 = 最新
         .pointer(&format!("/providers/{}", 供應商))
         .ok_or_else(|| format!("config.json 的 providers 找不到供應商 '{}'", 供應商))?;
@@ -1344,7 +1398,7 @@ pub fn 通用供應商選項() -> Vec<(String, String)> {
     let 最新: Value = std::fs::read_to_string(設定檔位置())
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| 全域設定().clone());
+        .unwrap_or_else(設定快照);
     let mut 清單: Vec<(String, String)> = 最新
         .pointer("/providers")
         .and_then(Value::as_object)
@@ -1368,7 +1422,7 @@ pub fn 通用供應商選項() -> Vec<(String, String)> {
 pub fn 通用供應商清單() -> Vec<String> {
     std::fs::read_to_string(設定檔位置()).ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or_else(|| 全域設定().clone())
+        .unwrap_or_else(設定快照)
         .pointer("/providers")
         .and_then(Value::as_object)
         .map(|m| m.keys().cloned().collect())

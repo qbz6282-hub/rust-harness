@@ -415,6 +415,8 @@ enum 指令 {
     /// 文字 + 圖片資料網址（data:image/...;base64,...）
     對話(String, Vec<String>),
     切換後端(後端種類, String),
+    /// config.json 被外部修改：用新設定重建適配器（不清對話）
+    重載後端(後端種類, String),
     改模型(String),
     設工具(工具策略),
     設系統提示詞(String),
@@ -1470,6 +1472,22 @@ async fn 處理指令(
             Err(e) => 推送(回報送, ctx, 回報::一行(format!("[錯誤] {}", e))),
         },
 
+        指令::重載後端(種類, 供應商) => match adapter::建立適配器(種類, &供應商) {
+            Ok(新適配器) => {
+                if let Err(e) = adapter::確保本機引擎執行中(&*新適配器).await {
+                    推送(回報送, ctx, 回報::一行(format!("[警告] {}", e)));
+                }
+                *適配器 = 新適配器;
+                adapter::預備工具能力(用戶, &mut **適配器).await;
+                推送(回報送, ctx, 回報::狀態(狀態文字(&**適配器)));
+            }
+            Err(e) => 推送(
+                回報送,
+                ctx,
+                回報::一行(format!("[錯誤] 重新載入後端失敗：{}", e)),
+            ),
+        },
+
         指令::改模型(名稱) => {
             適配器.改模型(名稱);
             adapter::重探工具能力(用戶, &mut **適配器).await;
@@ -1695,6 +1713,8 @@ pub struct GuiApp {
 
     指令送: Sender<指令>,
     回報收: Receiver<回報>,
+    /// 上次檢查 config.json 是否有外部修改的時間（熱重載節流用）
+    上次設定檢查: std::time::Instant,
 }
 
 impl GuiApp {
@@ -1759,6 +1779,7 @@ impl GuiApp {
             顯示會話窗: false,
             指令送,
             回報收,
+            上次設定檢查: std::time::Instant::now(),
         }
     }
 
@@ -1836,6 +1857,43 @@ impl GuiApp {
             self.瀏覽路徑 = 顯示;
             self.已列路徑.clear();
         }
+    }
+
+    /// config.json 被外部修改時（記事本改檔），把 GUI 顯示狀態與後端同步成最新設定
+    fn 同步外部設定(&mut self, ctx: &egui::Context) {
+        // 外觀
+        let 新外觀 = 外觀設定::讀取();
+        if 新外觀 != self.外觀 {
+            self.外觀 = 新外觀;
+            self.背景圖快取 = None;
+            ctx.set_visuals(self.外觀.轉視覺());
+        }
+        // 教學／思考／顯示思考
+        self.選定教學 = adapter::教學模式現值();
+        self.選定思考 = adapter::思考模式現值();
+        self.顯示思考 = adapter::顯示思考();
+        // 工具策略
+        if let Some(策略) = 工具策略::解析(&adapter::設定值("", "tools", "AI_TOOLS", "auto"))
+            && 策略 != self.選定工具
+        {
+            self.選定工具 = 策略;
+            let _ = self.指令送.send(指令::設工具(策略));
+        }
+        // 執行環境
+        let (用wsl, 用podman) = adapter::環境狀態();
+        self.用wsl = 用wsl;
+        self.用podman = 用podman;
+        // 後端／供應商：請背景重建適配器（模型、金鑰、base_url 的修改都會生效，不清對話）
+        let (種類, 供應商) = adapter::目前後端選擇();
+        let 新供應商 = if 種類 == 後端種類::通用 && 供應商.is_empty() {
+            self.選定供應商.clone()
+        } else {
+            供應商
+        };
+        self.選定後端 = 種類;
+        self.選定供應商 = 新供應商.clone();
+        let _ = self.指令送.send(指令::重載後端(種類, 新供應商));
+        self.聊天記錄.push("[系統] 已重新載入 config.json".to_string());
     }
 
     /// 畫全域背景：圖片優先，其次漸層；都沒開就交給 panel_fill 的純色。
@@ -1992,6 +2050,13 @@ impl eframe::App for GuiApp {
     /// logic只處理資料（收 channel、讀輸入事件）。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.收取回報();
+        // config.json 熱重載：每 300ms 比對一次修改時間，外部改檔立即同步
+        if self.上次設定檢查.elapsed() >= std::time::Duration::from_millis(300) {
+            self.上次設定檢查 = std::time::Instant::now();
+            if adapter::若設定已變更就重讀() {
+                self.同步外部設定(ctx);
+            }
+        }
         // 必須在任何 TextEdit 之前讀，否則 Event::Ime / Key 會被吃掉。
         // logic() 在 ui() 之前執行，正好滿足這個時機需求。
         let 送出鍵 = self.讀取輸入事件(ctx);
