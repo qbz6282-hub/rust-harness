@@ -1860,7 +1860,7 @@ impl GuiApp {
     }
 
     /// config.json 被外部修改時（記事本改檔），把 GUI 顯示狀態與後端同步成最新設定
-    fn 同步外部設定(&mut self, ctx: &egui::Context) {
+    fn 同步外部設定(&mut self, ctx: &egui::Context, 舊快照: &serde_json::Value) {
         // 外觀
         let 新外觀 = 外觀設定::讀取();
         if 新外觀 != self.外觀 {
@@ -1892,7 +1892,12 @@ impl GuiApp {
         };
         self.選定後端 = 種類;
         self.選定供應商 = 新供應商.clone();
-        let _ = self.指令送.send(指令::重載後端(種類, 新供應商));
+        // 只有會影響適配器的設定變了才重建（改外觀／思考開關之類不用重連後端）
+        let 新快照 = adapter::設定快照();
+        let 後端相關 = ["backend", "deepseek", "coarena", "providers", "tools"];
+        if 後端相關.iter().any(|k| 舊快照.get(k) != 新快照.get(k)) {
+            let _ = self.指令送.send(指令::重載後端(種類, 新供應商));
+        }
         self.聊天記錄.push("[系統] 已重新載入 config.json".to_string());
     }
 
@@ -2053,8 +2058,9 @@ impl eframe::App for GuiApp {
         // config.json 熱重載：每 300ms 比對一次修改時間，外部改檔立即同步
         if self.上次設定檢查.elapsed() >= std::time::Duration::from_millis(300) {
             self.上次設定檢查 = std::time::Instant::now();
+            let 舊快照 = adapter::設定快照();
             if adapter::若設定已變更就重讀() {
-                self.同步外部設定(ctx);
+                self.同步外部設定(ctx, &舊快照);
             }
         }
         // 必須在任何 TextEdit 之前讀，否則 Event::Ime / Key 會被吃掉。

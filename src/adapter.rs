@@ -229,17 +229,24 @@ fn 設定快取() -> &'static Mutex<(Option<std::time::SystemTime>, Value)> {
     static 快取: OnceLock<Mutex<(Option<std::time::SystemTime>, Value)>> = OnceLock::new();
     快取.get_or_init(|| {
         let (時間, 值) = 讀設定檔();
+        // 首次就壞掉才用空物件兜底，並把 mtime 記成 None 讓下次成功讀取會重讀
+        let (時間, 值) = if 值.is_some() {
+            (時間, 值.unwrap_or_else(|| json!({})))
+        } else {
+            (None, json!({}))
+        };
         Mutex::new((時間, 值))
     })
 }
 
-fn 讀設定檔() -> (Option<std::time::SystemTime>, Value) {
+/// 回傳 (修改時間, 解析成功的設定樹)。解析失敗時值為 None（呼叫端不可當成空設定用）
+fn 讀設定檔() -> (Option<std::time::SystemTime>, Option<Value>) {
     let 路徑 = 設定檔位置();
     let 時間 = std::fs::metadata(路徑).ok().and_then(|m| m.modified().ok());
     let 值 = std::fs::read_to_string(路徑)
         .ok()
-        .and_then(|文字| serde_json::from_str(&文字).ok())
-        .unwrap_or_else(|| json!({}));
+        .and_then(|文字| serde_json::from_str::<Value>(&文字).ok())
+        .filter(|v: &Value| v.is_object());
     (時間, 值)
 }
 
@@ -261,8 +268,12 @@ pub fn 若設定已變更就重讀() -> bool {
     if 鎖.0 == 新時間 {
         return false;
     }
-    let (時間, 值) = 讀設定檔();
-    *鎖 = (時間, 值);
+    let (_時間, 值) = 讀設定檔();
+    // 記事本寫檔途中或 JSON 語法錯誤：保留舊設定、不記 mtime，下次檢查再試
+    let Some(值) = 值 else {
+        return false;
+    };
+    *鎖 = (新時間, 值);
     true
 }
 
@@ -594,6 +605,25 @@ fn 注入思考參數(體: Vec<u8>, 種類: 後端種類) -> 結局<Vec<u8>> {
 }
 
 fn 注入思考參數帶(體: Vec<u8>, 種類: 後端種類, 模式: 思考模式) -> 結局<Vec<u8>> {
+    注入思考參數自訂(
+        體,
+        種類,
+        模式,
+        &設定值("", "thinking_param", "THINKING_PARAM", "enable_thinking"),
+        &設定值("", "thinking_on_value", "THINKING_ON_VALUE", "true"),
+        &設定值("", "thinking_off_value", "THINKING_OFF_VALUE", "false"),
+    )
+}
+
+/// 純函式版（可測，不受本機 config.json 影響）
+fn 注入思考參數自訂(
+    體: Vec<u8>,
+    種類: 後端種類,
+    模式: 思考模式,
+    欄位: &str,
+    開值: &str,
+    關值: &str,
+) -> 結局<Vec<u8>> {
     if 模式 == 思考模式::自動 {
         return Ok(體);
     }
@@ -604,13 +634,7 @@ fn 注入思考參數帶(體: Vec<u8>, 種類: 後端種類, 模式: 思考模�
             根["thinking"] = json!({ "type": if 開啟 { "enabled" } else { "disabled" } });
         }
         _ => {
-            let 欄位 = 設定值("", "thinking_param", "THINKING_PARAM", "enable_thinking");
-            let 值字 = if 開啟 {
-                設定值("", "thinking_on_value", "THINKING_ON_VALUE", "true")
-            } else {
-                設定值("", "thinking_off_value", "THINKING_OFF_VALUE", "false")
-            };
-            根[欄位.trim()] = 思考值(&值字);
+            根[欄位.trim()] = 思考值(if 開啟 { 開值 } else { 關值 });
         }
     }
     Ok(serde_json::to_vec(&根)?)
@@ -4018,21 +4042,30 @@ mod 測試 {
         })).unwrap();
 
         // 自動：完全不動位元組
-        let 自 = 注入思考參數帶(體.clone(), 後端種類::DeepSeek, 思考模式::自動).unwrap();
+        let 自 = 注入思考參數自訂(體.clone(), 後端種類::DeepSeek, 思考模式::自動, "enable_thinking", "true", "false").unwrap();
         assert_eq!(自, 體);
 
         // DeepSeek：官方格式 thinking.type
-        let 開 = 注入思考參數帶(體.clone(), 後端種類::DeepSeek, 思考模式::開).unwrap();
+        let 開 = 注入思考參數自訂(體.clone(), 後端種類::DeepSeek, 思考模式::開, "enable_thinking", "true", "false").unwrap();
         let 值: Value = serde_json::from_slice(&開).unwrap();
         assert_eq!(值["thinking"]["type"], "enabled");
-        let 關 = 注入思考參數帶(體.clone(), 後端種類::DeepSeek, 思考模式::關).unwrap();
+        let 關 = 注入思考參數自訂(體.clone(), 後端種類::DeepSeek, 思考模式::關, "enable_thinking", "true", "false").unwrap();
         let 值: Value = serde_json::from_slice(&關).unwrap();
         assert_eq!(值["thinking"]["type"], "disabled");
 
-        // 其他後端：預設布林參數 enable_thinking
-        let 通 = 注入思考參數帶(體, 後端種類::通用, 思考模式::開).unwrap();
+        // 其他後端：預設布林參數 enable_thinking（不讀本機 config）
+        let 通 = 注入思考參數自訂(體.clone(), 後端種類::通用, 思考模式::開, "enable_thinking", "true", "false").unwrap();
         let 值: Value = serde_json::from_slice(&通).unwrap();
         assert_eq!(值["enable_thinking"], true);
+
+        // Ollama：字串型 reasoning_effort（開 high／關 none）
+        let 開o = 注入思考參數自訂(體.clone(), 後端種類::通用, 思考模式::開, "reasoning_effort", "high", "none").unwrap();
+        let 值: Value = serde_json::from_slice(&開o).unwrap();
+        assert_eq!(值["reasoning_effort"], "high");
+        assert!(值.get("enable_thinking").is_none());
+        let 關o = 注入思考參數自訂(體, 後端種類::通用, 思考模式::關, "reasoning_effort", "high", "none").unwrap();
+        let 值: Value = serde_json::from_slice(&關o).unwrap();
+        assert_eq!(值["reasoning_effort"], "none");
         // 思考值：布林與字串都要能轉
         assert_eq!(思考值("true"), json!(true));
         assert_eq!(思考值("false"), json!(false));
