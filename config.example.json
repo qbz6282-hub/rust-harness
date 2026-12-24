@@ -1,19 +1,15 @@
 {
   "appearance": {
-    "accent": "#fff800",
-    "bg": "#12141a",
-    "panel": "#060b25",
-    "shadow": "1",
-    "text": "#d157ce",
+    "accent": "#00ff9c",
+    "bg": "#3c293b",
+    "bg_image": "C:\\Users\\acer\\OneDrive\\圖片\\Screenshots\\螢幕擷取畫面 2026-05-16 124111.png",
     "gradient": "0",
-    "gradient_to": "#2a2f45",
-    "bg_image": ""
+    "gradient_to": "#7900ec",
+    "panel": "#05140d",
+    "shadow": "1",
+    "text": "#4af09a"
   },
-  "backend": "openrouter",
-  "teaching_mode": "answer",
-  "thinking": "auto",
-  "show_thinking": true,
-  "context_mode": "auto",
+  "backend": "coarena",
   "coarena": {
     "api_key": "",
     "base_url": "https://coarena.ai/api/v1",
@@ -25,6 +21,7 @@
     "use_wsl": true,
     "wsl_distro": "Ubuntu-22.04"
   },
+  "context_mode": "model",
   "deepseek": {
     "api_key": "",
     "base_url": "https://api.deepseek.com/v1",
@@ -42,23 +39,52 @@
       "name": "Groq",
       "tools": "on"
     },
+    "ling_local": {
+      "api_key": "",
+      "base_url": "http://127.0.0.1:18080/v1",
+      "model": "ling-3.0-tiny",
+      "name": "Ling-3.0-tiny (WSL2環境配candle引擎)",
+      "tools": "on"
+    },
     "lmstudio": {
-      "host": "http://localhost:1234",
       "model": "qwen/qwen3-vl-4b",
-      "tools": "啟"
+      "tools": "啟",
+      "base_url": "http://127.0.0.1:1234/v1",
+      "api_key": ""
     },
     "ollama": {
       "api_key": "",
-      "host": "http://localhost:11434",
       "model": "qwen2.5vl:7b",
       "native": false,
       "search_url": "https://ollama.com/api",
-      "tools": "auto"
+      "tools": "auto",
+      "base_url": "http://127.0.0.1:11434/v1"
     },
     "openrouter": {
       "api_key": "",
       "base_url": "https://openrouter.ai/api/v1",
       "model": "baidu/ernie-5.5-flash-preview:free",
+      "tools": "on"
+    },
+    "qwen2.5": {
+      "api_key": "",
+      "base_url": "https://api.together.xyz/v1",
+      "model": "qwen2.5-latest",
+      "name": "qwen2.5-latest",
+      "tools": "auto"
+    },
+    "qwen3.5-4B": {
+      "api_key": "",
+      "base_url": "http://127.0.0.1:10100/inference/v1",
+      "model": "qwen3.5-4b",
+      "name": "千問三點五-四十億參數",
+      "tools": "自動"
+    },
+    "qwen_sft": {
+      "api_key": "",
+      "base_url": "http://127.0.0.1:18090/v1",
+      "model": "qwen2.5-coder-1.5b-rust",
+      "name": "Qwen2.5-Coder-1.5B (Rust QLoRA)",
       "tools": "on"
     },
     "together": {
@@ -70,11 +96,8 @@
     }
   },
   "search_provider": "auto",
-  "timeout_secs": 300,
-  "local_engine_port": 18080,
-  "sft_engine_port": 18090,
-  "tool_output_chars": 15000,
-  "context_budget_chars": 24000,
-  "mcp_servers": {},
+  "teaching_mode": "hint",
+  "thinking": "off",
+  "timeout_secs": 500,
   "tools": "auto"
 }

@@ -3054,6 +3054,24 @@ pub fn 已停止() -> bool {
     停止旗標.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 等 `未來` 完成；期間若「機關停擺」被按下就立刻回傳 `None`。
+///
+/// 不能只在「收到下一個片段」時檢查旗標——後端若無視 stream 直接回整包 JSON、
+/// 或正在等回應標頭／等下一塊，旗標就永遠輪不到檢查，按鈕等於沒反應。
+/// 用 select! + 80ms 輪詢，任何等待點都能被中斷。
+async fn 等或停止<F: std::future::Future>(未來: F) -> Option<F::Output> {
+    tokio::pin!(未來);
+    loop {
+        if 已停止() {
+            return None;
+        }
+        tokio::select! {
+            結果 = &mut 未來 => return Some(結果),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(80)) => {}
+        }
+    }
+}
+
 /// 串流事件：模型邊生成邊送來的片段。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum 串流事件 {
@@ -3181,11 +3199,17 @@ async fn 收集串流(
 ) -> 結局<Vec<u8>> {
     let mut 累加 = 串流累加::default();
     let mut 緩衝: Vec<u8> = Vec::new();
-    while let Some(塊) = 回應.chunk().await? {
+    loop {
         // 使用者按了「機關停擺」：停止讀取，已收到的部分照樣交出去
         if 已停止() {
             break;
         }
+        let 塊 = match 等或停止(回應.chunk()).await {
+            Some(Ok(Some(b))) => b,
+            Some(Ok(None)) => break,
+            Some(Err(e)) => return Err(e.into()),
+            None => break,
+        };
         緩衝.extend_from_slice(&塊);
         while let Some(換行) = 緩衝.iter().position(|b| *b == b'\n') {
             let 行: Vec<u8> = 緩衝.drain(..=換行).collect();
@@ -3262,7 +3286,11 @@ pub async fn 寄柬串流(
         柬 = 柬.header(名, 值);
     }
 
-    let 善 = 柬.send().await?;
+    let 善 = match 等或停止(柬.send()).await {
+        Some(Ok(r)) => r,
+        Some(Err(e)) => return Err(e.into()),
+        None => return Err("已停止生成".into()),
+    };
     let 狀態 = 善.status();
     if !狀態.is_success() {
         let 原始 = Vec::from(善.bytes().await?);
@@ -3285,7 +3313,12 @@ pub async fn 寄柬串流(
     let 原始 = if 是事件流 {
         收集串流(善, 回呼).await?
     } else {
-        Vec::from(善.bytes().await?)
+        // 後端沒走 SSE：整包讀取也要能被「機關停擺」打斷
+        match 等或停止(善.bytes()).await {
+            Some(Ok(b)) => Vec::from(b),
+            Some(Err(e)) => return Err(e.into()),
+            None => return Err("已停止生成".into()),
+        }
     };
 
     適配器.正規化響應(原始)
@@ -3843,13 +3876,26 @@ mod 測試 {
         assert_eq!(累加.推理, "先想一下");
     }
 
-    #[test]
-    fn 停止旗標可設可清() {
+    #[tokio::test]
+    async fn 停止旗標可設可清_且能中斷等待() {
         assert!(!已停止());
         設停止(true);
         assert!(已停止());
         設停止(false);
         assert!(!已停止());
+        // 正常完成
+        assert_eq!(等或停止(async { 7 }).await, Some(7));
+        // 旗標設了就立刻回來，不等那個 5 秒的 future
+        設停止(true);
+        let 起 = std::time::Instant::now();
+        let 取消: Option<i32> = 等或停止(async {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            1
+        })
+        .await;
+        assert_eq!(取消, None);
+        assert!(起.elapsed().as_millis() < 500, "應該立刻取消，實際 {:?}", 起.elapsed());
+        設停止(false);
     }
 
     #[test]
