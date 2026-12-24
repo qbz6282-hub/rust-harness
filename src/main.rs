@@ -734,8 +734,7 @@ async fn 命令列模式() -> 結局<()> {
                                     e,
                                     String::from_utf8_lossy(&正規化緩衝區)
                                 );
-                                上下文.pop();
-                                break;
+                                        break;
                             }
                         };
 
@@ -819,7 +818,6 @@ async fn 命令列模式() -> 結局<()> {
                     }
                     Err(e) => {
                         println!("[錯誤] 請求失敗: {}", e);
-                        上下文.pop();
                         break;
                     }
                 }

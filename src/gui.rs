@@ -1267,7 +1267,6 @@ async fn 處理指令(
                             推送(回報送, ctx, 回報::一行("[系統] 已停止（機關停擺）".into()));
                         } else {
                             推送(回報送, ctx, 回報::一行(format!("[錯誤] 請求失敗：{}", e)));
-                            上下文.pop();
                         }
                         break;
                     }
@@ -1295,7 +1294,6 @@ async fn 處理指令(
                                 String::from_utf8_lossy(&緩衝字段)
                             )),
                         );
-                        上下文.pop();
                         break;
                     }
                 };
