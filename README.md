@@ -419,7 +419,17 @@ SmartScreen 要**同時**滿足兩個條件才跳：
 | 後端 | 送的參數 |
 |---|---|
 | DeepSeek | `thinking: {"type": "enabled"｜"disabled"}`（官方格式） |
-| 其他 OpenAI 相容 | `enable_thinking: true｜false`，欄位名可用 `thinking_param` 覆寫（Ollama 可設 `think`） |
+| 其他 OpenAI 相容 | 預設 `enable_thinking: true｜false`；欄位名與開關值可用 `thinking_param`、`thinking_on_value`、`thinking_off_value` 覆寫 |
+
+Ollama 的 `/v1/chat/completions` **不收 `think`**（`think` 是原生 `/api/chat` 與 `/v1/responses` 的欄位），只收字串型的 `reasoning_effort`（關＝`"none"`，開＝`"high"` 之類）。Ollama 設定範例：
+
+```json
+"thinking_param": "reasoning_effort",
+"thinking_on_value": "high",
+"thinking_off_value": "none"
+```
+
+Ollama 回傳的思考欄位是 `reasoning`（不是 `reasoning_content`），馭笈兩種都認。
 
 思維鏈會以 `[思考]` 顯示在回答之前。不想看的話，GUI 設定列「思考」下拉旁的「顯示」勾選框可以關掉（寫入 `show_thinking`，下一個回覆生效，不影響送給模型的內容）。
 

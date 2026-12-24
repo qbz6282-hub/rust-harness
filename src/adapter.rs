@@ -564,11 +564,31 @@ pub fn 思考模式現值() -> 思考模式 {
     思考模式::解析(&名).unwrap_or(思考模式::自動)
 }
 
+/// 把 config 的思考開關值轉成 JSON：
+/// `true`／`false`（也接受 1／0、on／off）→ 布林；`null` → null；其他照字串。
+///
+/// 不同後端要的不一樣：DashScope／vLLM 的 `enable_thinking` 要布林，
+/// Ollama 的 `/v1/chat/completions` 不收 `think`（那是原生 `/api/chat` 的欄位），
+/// 只收 `reasoning_effort`（字串：開用 "high" 之類、關用 "none"）。
+fn 思考值(字: &str) -> Value {
+    let 字 = 字.trim();
+    match 字.to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" | "yes" | "開" | "啟" => json!(true),
+        "false" | "0" | "off" | "no" | "關" | "閉" => json!(false),
+        "null" => Value::Null,
+        _ => json!(字),
+    }
+}
+
 /// 依後端種類注入思考參數。
 ///
 /// DeepSeek 官方格式是 `thinking: {"type": "enabled"|"disabled"}`；
-/// 其他 OpenAI 相容後端（Qwen、vLLM、Ollama 等）用布林參數，欄位名可用
-/// config 的 `thinking_param` 覆寫（預設 `enable_thinking`，Ollama 可設 `think`）。
+/// 其他 OpenAI 相容後端用可設定的欄位與開／關值：
+/// * `thinking_param`：欄位名，預設 `enable_thinking`
+/// * `thinking_on_value`／`thinking_off_value`：開／關要送的值，預設 `true`／`false`
+///
+/// 例：Ollama 用 `"thinking_param": "reasoning_effort"`、
+/// `"thinking_on_value": "high"`、`"thinking_off_value": "none"`。
 fn 注入思考參數(體: Vec<u8>, 種類: 後端種類) -> 結局<Vec<u8>> {
     注入思考參數帶(體, 種類, 思考模式現值())
 }
@@ -585,7 +605,12 @@ fn 注入思考參數帶(體: Vec<u8>, 種類: 後端種類, 模式: 思考模�
         }
         _ => {
             let 欄位 = 設定值("", "thinking_param", "THINKING_PARAM", "enable_thinking");
-            根[欄位.trim()] = json!(開啟);
+            let 值字 = if 開啟 {
+                設定值("", "thinking_on_value", "THINKING_ON_VALUE", "true")
+            } else {
+                設定值("", "thinking_off_value", "THINKING_OFF_VALUE", "false")
+            };
+            根[欄位.trim()] = 思考值(&值字);
         }
     }
     Ok(serde_json::to_vec(&根)?)
@@ -871,6 +896,15 @@ fn 正規化訊息(mut 訊息: Value) -> (Value, bool) {
         return (訊息, false);
     }
     let mut 變動 = false;
+
+    // reasoning（Ollama 的 OpenAI 相容層）→ reasoning_content（本專案統一用的欄位）
+    if 訊息.get("reasoning_content").is_none()
+        && let Some(推理) = 訊息.get("reasoning").and_then(Value::as_str)
+        && !推理.is_empty()
+    {
+        訊息["reasoning_content"] = Value::String(推理.to_string());
+        變動 = true;
+    }
 
     // content: 陣列 → 字串
     if let Some(內容) = 訊息.get("content").cloned()
@@ -3181,8 +3215,12 @@ impl 串流累加 {
             self.內容.push_str(文);
             回呼(串流事件::內容(文.to_string()));
         }
-        // DeepSeek 這類會把思考過程分開送，留著讓上層自己決定要不要顯示
-        if let Some(文) = 差.get("reasoning_content").and_then(Value::as_str)
+        // DeepSeek 這類會把思考過程分開送（欄位 reasoning_content）；
+        // Ollama 的 OpenAI 相容層用 reasoning，兩個都認。
+        if let Some(文) = 差
+            .get("reasoning_content")
+            .and_then(Value::as_str)
+            .or_else(|| 差.get("reasoning").and_then(Value::as_str))
             && !文.is_empty()
         {
             self.推理.push_str(文);
@@ -3991,10 +4029,36 @@ mod 測試 {
         let 值: Value = serde_json::from_slice(&關).unwrap();
         assert_eq!(值["thinking"]["type"], "disabled");
 
-        // 其他後端：布林參數
+        // 其他後端：預設布林參數 enable_thinking
         let 通 = 注入思考參數帶(體, 後端種類::通用, 思考模式::開).unwrap();
         let 值: Value = serde_json::from_slice(&通).unwrap();
         assert_eq!(值["enable_thinking"], true);
+        // 思考值：布林與字串都要能轉
+        assert_eq!(思考值("true"), json!(true));
+        assert_eq!(思考值("false"), json!(false));
+        assert_eq!(思考值("high"), json!("high"));
+        assert_eq!(思考值("none"), json!("none"));
+    }
+
+    #[test]
+    fn 串流推理認得reasoning欄位() {
+        // Ollama 的 OpenAI 相容層用 delta.reasoning（不是 reasoning_content）
+        let mut 累加 = 串流累加::default();
+        let mut 收到: Vec<串流事件> = Vec::new();
+        let mut 回呼 = |事件: 串流事件| 收到.push(事件);
+        累加.吃帶回呼(r#"{"choices":[{"delta":{"reasoning":"先想"}}]}"#, &mut 回呼);
+        累加.吃帶回呼(r#"{"choices":[{"delta":{"content":"答"}}]}"#, &mut 回呼);
+        assert_eq!(
+            收到,
+            vec![串流事件::推理("先想".into()), 串流事件::內容("答".into())]
+        );
+        assert_eq!(累加.推理, "先想");
+        assert_eq!(累加.內容, "答");
+
+        // 非串流回退：message.reasoning 正規化成 reasoning_content
+        let (訊息, 變動) = 正規化訊息(json!({"role": "assistant", "content": "答", "reasoning": "想過"}));
+        assert!(變動);
+        assert_eq!(訊息["reasoning_content"], "想過");
     }
 
     #[test]

@@ -9,7 +9,7 @@
     "shadow": "1",
     "text": "#4af09a"
   },
-  "backend": "coarena",
+  "backend": "generic:ollama",
   "coarena": {
     "api_key": "",
     "base_url": "https://coarena.ai/api/v1",
@@ -54,10 +54,8 @@
     },
     "ollama": {
       "api_key": "",
-      "model": "qwen2.5vl:7b",
-      "native": false,
-      "search_url": "https://ollama.com/api",
-      "tools": "auto",
+      "model": "nanbeige/Nanbeige4.3-3B:q4_k_m",
+      "tools": "on",
       "base_url": "http://127.0.0.1:11434/v1"
     },
     "openrouter": {
@@ -91,6 +89,9 @@
   "search_provider": "auto",
   "teaching_mode": "hint",
   "thinking": "off",
+  "thinking_off_value": "none",
+  "thinking_on_value": "high",
+  "thinking_param": "reasoning_effort",
   "timeout_secs": 500,
   "tools": "auto"
 }
