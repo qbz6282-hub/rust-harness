@@ -216,8 +216,21 @@ impl Mcp伺服器 {
 
 /// 全域伺服器表。用 `OnceLock` 是因為它只會被初始化一次。
 static 伺服器表: OnceLock<Mutex<Vec<Mcp伺服器>>> = OnceLock::new();
-/// 給模型看的工具清單（OpenAI 格式），啟動時就固定下來
-static 工具表: OnceLock<Vec<Value>> = OnceLock::new();
+/// 給模型看的工具清單（OpenAI 格式）。用 std::sync::Mutex 包著才能熱重載
+/// （GUI 的 工具清單() 是同步函式，不能 await）。
+static 工具表: OnceLock<std::sync::Mutex<Vec<Value>>> = OnceLock::new();
+
+fn 工具鎖() -> &'static std::sync::Mutex<Vec<Value>> {
+    工具表.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// 寫入工具表（熱重載時也用它覆寫）
+fn 設工具表(清單: Vec<Value>) {
+    match 工具鎖().lock() {
+        Ok(mut g) => *g = 清單,
+        Err(poison) => *poison.into_inner() = 清單,
+    }
+}
 
 fn 伺服器鎖() -> &'static Mutex<Vec<Mcp伺服器>> {
     伺服器表.get_or_init(|| Mutex::new(Vec::new()))
@@ -236,8 +249,8 @@ fn 淨化(名: &str) -> String {
 /// 也不影響主程式啟動 —— 使用者可能只是某個 server 沒裝好。
 pub async fn 啟動全部(設定: &Value) -> usize {
     let Some(表) = 設定.as_object() else {
-        // 沒有設定 → 建立空的工具表，讓 工具清單() 能安全回傳空 vec
-        let _ = 工具表.set(Vec::new());
+        // 沒有設定 → 清空工具表，讓 工具清單() 安全回傳空 vec
+        設工具表(Vec::new());
         return 0;
     };
 
@@ -315,13 +328,27 @@ pub async fn 啟動全部(設定: &Value) -> usize {
         let mut 鎖 = 表.lock().await;
         *鎖 = 已啟動;
     }
-    let _ = 工具表.set(工具);
+    設工具表(工具);
     數量
+}
+
+/// 熱重載：先關掉舊的 MCP 子行程（kill_on_drop），再依最新設定重新啟動。
+/// 供 GUI 在偵測到 config.json 的 `mcp_servers` 變更時呼叫。
+pub async fn 重載(設定: &Value) -> usize {
+    {
+        let 表 = 伺服器鎖();
+        let mut 鎖 = 表.lock().await;
+        鎖.clear();
+    }
+    啟動全部(設定).await
 }
 
 /// 取得 MCP 工具清單（OpenAI function 格式）。沒啟動任何伺服器時回傳空 vec。
 pub fn 工具清單() -> Vec<Value> {
-    工具表.get().cloned().unwrap_or_default()
+    match 工具鎖().lock() {
+        Ok(g) => g.clone(),
+        Err(poison) => poison.into_inner().clone(),
+    }
 }
 
 /// 執行一個 MCP 工具。`名稱` 必須是 `mcp__<伺服器>__<工具>` 格式。
@@ -349,4 +376,37 @@ pub async fn 全部關閉() {
     let 表 = 伺服器鎖();
     let mut 鎖 = 表.lock().await;
     鎖.clear();
+}
+
+
+#[cfg(test)]
+mod 測試 {
+    use super::*;
+
+    #[tokio::test]
+    async fn 熱重載可更新工具清單並關掉舊伺服器() {
+        let 程式 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("debug")
+            .join("mock_mcp.exe");
+        if !程式.is_file() {
+            eprintln!("找不到 mock_mcp.exe，跳過整合測試");
+            return;
+        }
+        let 設定 = serde_json::json!({
+            "mock": { "command": 程式.to_string_lossy(), "args": [], "env": {} }
+        });
+        重載(&serde_json::json!({})).await;
+        assert_eq!(工具清單().len(), 0);
+        assert_eq!(重載(&設定).await, 1);
+        let 清單 = 工具清單();
+        assert_eq!(清單.len(), 2, "應該載入 mock 的 echo 與 add 兩個工具");
+        let 有名 = 清單.iter().any(|t| t.pointer("/function/name").and_then(|v| v.as_str()) == Some("mcp__mock__add"));
+        assert!(有名);
+        // 再重載一次不該疊加或留著舊行程
+        assert_eq!(重載(&設定).await, 1);
+        assert_eq!(工具清單().len(), 2);
+        重載(&serde_json::json!({})).await;
+        assert_eq!(工具清單().len(), 0);
+    }
 }

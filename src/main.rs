@@ -181,6 +181,34 @@ struct FunctionCall {
     arguments: String,
 }
 
+impl ToolCall {
+    /// 建立一個工具呼叫（給從文字裡解析出的工具呼叫用）
+    pub(crate) fn 新建(序: usize, 名稱: &str, 參數: &str) -> Self {
+        Self {
+            id: format!("call_embedded_{}", 序),
+            call_type: "function".to_string(),
+            function: FunctionCall {
+                name: 名稱.to_string(),
+                arguments: 參數.to_string(),
+            },
+        }
+    }
+}
+
+/// 工具沒執行完就被中斷時，替剩下的 tool_calls 補上回覆，維持配對完整
+fn 補齊工具回覆(上下文: &mut Vec<Message<'static>>, 工具集: &[ToolCall], 說明: &str) {
+    for 工具 in 工具集 {
+        上下文.push(Message {
+            role: Cow::Borrowed("tool"),
+            content: Some(Cow::Owned(說明.to_string())),
+            tool_calls: None,
+            tool_call_id: Some(工具.id.clone()),
+            圖片: Vec::new(),
+            推理: None,
+        });
+    }
+}
+
 // ================= 後端選擇 =================
 
 /// Podman 沙箱掛載來源（容器內的 /app）；可用 config.json 的 evidence_path 或 AI_EVIDENCE_PATH 覆寫。
@@ -275,46 +303,44 @@ fn 訊息字元數(m: &Message<'_>) -> usize {
 ///
 /// 回傳實際丟掉的輪數（0 代表沒有裁剪）。
 pub(crate) fn 裁剪訊息(訊息: &mut Vec<Message<'_>>, 預算字元: usize) -> usize {
+    // 先算每則字元數與前綴和（O(n)），再單趟決定要丟到哪一輪（舊版每丟一輪就重算全量，O(n²)）
+    let mut 前綴量 = Vec::with_capacity(訊息.len() + 1);
+    前綴量.push(0usize);
+    for m in 訊息.iter() {
+        前綴量.push(前綴量.last().copied().unwrap_or(0) + 訊息字元數(m));
+    }
+    let 總量 = 前綴量.last().copied().unwrap_or(0);
+    if 總量 <= 預算字元 {
+        return 0;
+    }
+
+    // 第 0 則若是 system，從第 1 則開始找 user
+    let 起點 = usize::from(訊息.first().map(|m| m.role.as_ref() == "system").unwrap_or(false));
+    let 用戶位置: Vec<usize> = (起點..訊息.len())
+        .filter(|&i| 訊息[i].role == "user")
+        .collect();
+    // 至少要兩輪 user 才能丟一輪、保一輪（最後一輪永不丟）
+    if 用戶位置.len() < 2 {
+        return 0;
+    }
+
+    let 首 = 用戶位置[0];
+    let mut 剩餘量 = 總量;
+    let mut 切到 = 首;
     let mut 丟棄輪數 = 0;
-    loop {
-        let 總量: usize = 訊息.iter().map(訊息字元數).sum();
-        if 總量 <= 預算字元 {
+    for 輪 in 0..用戶位置.len() - 1 {
+        if 剩餘量 <= 預算字元 {
             break;
         }
-
-        // 第 0 則若是 system 就從第 1 則開始找
-        let 起點 = if 訊息
-            .first()
-            .map(|m| m.role.as_ref() == "system")
-            .unwrap_or(false)
-        {
-            1
-        } else {
-            0
-        };
-
-        // 找出「第一輪的 user」與「第二輪的 user」
-        let mut 首輪 = None;
-        for i in 起點..訊息.len() {
-            if 訊息[i].role == "user" {
-                首輪 = Some(i);
-                break;
-            }
-        }
-        let Some(首) = 首輪 else { break };
-
-        let mut 次輪 = None;
-        for i in (首 + 1)..訊息.len() {
-            if 訊息[i].role == "user" {
-                次輪 = Some(i);
-                break;
-            }
-        }
-        // 只剩最後一輪 → 不能再丟了（那是使用者當下的問題）
-        let Some(次) = 次輪 else { break };
-
-        訊息.drain(首..次);
+        let a = 用戶位置[輪];
+        let b = 用戶位置[輪 + 1];
+        剩餘量 = 剩餘量.saturating_sub(前綴量[b] - 前綴量[a]);
+        切到 = b;
         丟棄輪數 += 1;
+    }
+
+    if 丟棄輪數 > 0 {
+        訊息.drain(首..切到);
     }
     丟棄輪數
 }
@@ -667,58 +693,68 @@ async fn 命令列模式() -> 結局<()> {
             let 利器 = adapter::建立工具清單(適配器.種類());
             // 模型識別字由適配器決定；tools 一律先給，是否真的送出由傳輸層依工具策略把關
             const 最大工具步數: usize = 13;
+            let mut 狀態追蹤 = adapter::狀態追蹤::default();
             for 第幾步 in 0..=最大工具步數 {
-                // 送出前先裁剪：每輪工具結果都往上下文塞東西，不裁遲早會爆窗
-                let 預算: usize =
+                // 送出前先裁剪：在副本上裁，這樣超窗降預算重試時不用動原始上下文
+                let 基礎預算: usize =
                     adapter::設定值("", "context_budget_chars", "CONTEXT_BUDGET_CHARS", "24000")
                         .parse()
                         .unwrap_or(24_000);
-                let 丟棄 = 裁剪訊息(&mut 上下文, 預算);
-                if 丟棄 > 0 {
-                    println!(
-                        "[上下文] 已丟棄最舊的 {} 輪對話（超出預算 {} 字元）",
-                        丟棄, 預算
-                    );
-                }
-
-                let 請求資訊 = 對話請求 {
-                    model: Cow::Borrowed(適配器.模型()),
-                    messages: &上下文,
-                    tools: Some(&利器),
-                };
-
-                // 串流：增量邊到邊印；最後仍組成一整包回應給下面解析
-                let mut 串流狀態: u8 = 0; // 0=還沒印、1=正在印思考、2=正在印回答
-                let 結果 = {
-                    let mut 回呼 = |片段: adapter::串流事件| match 片段 {
-                        adapter::串流事件::推理(文) => {
-                            if !文.is_empty() && adapter::顯示思考() {
-                                if 串流狀態 != 1 {
-                                    if 串流狀態 != 0 {
-                                        println!();
-                                    }
-                                    println!("[思考]");
-                                    串流狀態 = 1;
-                                }
-                                print!("{}", 文);
-                                let _ = std::io::stdout().flush();
-                            }
-                        }
-                        adapter::串流事件::內容(文) => {
-                            if !文.is_empty() {
-                                if 串流狀態 != 2 {
-                                    if 串流狀態 != 0 {
-                                        println!();
-                                    }
-                                    println!("模型:");
-                                    串流狀態 = 2;
-                                }
-                                print!("{}", 文);
-                                let _ = std::io::stdout().flush();
-                            }
-                        }
+                let mut 預算 = 基礎預算;
+                let mut 重試次數 = 0;
+                let (結果, 串流狀態) = loop {
+                    let mut 請求訊息 = 上下文.clone();
+                    let 丟棄 = 裁剪訊息(&mut 請求訊息, 預算);
+                    if 丟棄 > 0 {
+                        println!("[上下文] 已丟棄最舊的 {} 輪對話（超出預算 {} 字元）", 丟棄, 預算);
+                    }
+                    let 請求資訊 = 對話請求 {
+                        model: Cow::Borrowed(適配器.模型()),
+                        messages: &請求訊息,
+                        tools: Some(&利器),
                     };
-                    adapter::寄柬串流(&用戶, &*適配器, &請求資訊, &mut 回呼).await
+                    // 串流：增量邊到邊印（0=還沒印、1=正在印思考、2=正在印回答）
+                    let mut 狀態: u8 = 0;
+                    let 這次 = {
+                        let mut 回呼 = |片段: adapter::串流事件| match 片段 {
+                            adapter::串流事件::推理(文) => {
+                                if !文.is_empty() && adapter::顯示思考() {
+                                    if 狀態 != 1 {
+                                        if 狀態 != 0 {
+                                            println!();
+                                        }
+                                        println!("[思考]");
+                                        狀態 = 1;
+                                    }
+                                    print!("{}", 文);
+                                    let _ = std::io::stdout().flush();
+                                }
+                            }
+                            adapter::串流事件::內容(文) => {
+                                if !文.is_empty() {
+                                    if 狀態 != 2 {
+                                        if 狀態 != 0 {
+                                            println!();
+                                        }
+                                        println!("模型:");
+                                        狀態 = 2;
+                                    }
+                                    print!("{}", 文);
+                                    let _ = std::io::stdout().flush();
+                                }
+                            }
+                        };
+                        adapter::寄柬串流(&用戶, &*適配器, &請求資訊, &mut 回呼).await
+                    };
+                    match 這次 {
+                        Ok(b) => break (Ok(b), 狀態),
+                        Err(e) if adapter::是上下文過長(&e.to_string()) && 預算 > 400 && 重試次數 < 4 => {
+                            重試次數 += 1;
+                            預算 = (預算 / 2).max(400);
+                            println!("[上下文] 超過模型窗口，自動降預算重試（新預算 {} 字元）", 預算);
+                        }
+                        Err(e) => break (Err(e), 狀態),
+                    }
                 };
                 if 串流狀態 != 0 {
                     println!();
@@ -742,13 +778,36 @@ async fn 命令列模式() -> 結局<()> {
                             println!("[警告] {} 未回傳任何有效選項", 適配器.名稱());
                             break;
                         };
-                        let 模型訊息 = 首選.訊息;
+                        let mut 模型訊息 = 首選.訊息;
                         let 允許工具 = 適配器.送出工具();
-                        
+                        if 允許工具
+                            && 模型訊息.tool_calls.as_ref().map(|g| g.is_empty()).unwrap_or(true)
+                            && let Some(內文) = 模型訊息.content.as_deref().map(str::to_string)
+                            && 內文.contains("<tool_call>")
+                        {
+                            let 對 = adapter::解析內嵌工具呼叫(&內文);
+                            if !對.is_empty() {
+                                let 乾淨 = adapter::去除工具呼叫區塊(&內文);
+                                println!("[工具] 從文字裡解析出 {} 個工具呼叫（補救格式）", 對.len());
+                                模型訊息.content = if 乾淨.is_empty() { None } else { Some(Cow::Owned(乾淨)) };
+                                模型訊息.tool_calls = Some(
+                                    對.iter().enumerate().map(|(i, (n, a))| ToolCall::新建(i, n, a)).collect(),
+                                );
+                            }
+                        }
+
                         if let Some(工具集) = 模型訊息.tool_calls.as_ref().filter(|組| 允許工具 && !組.is_empty()) {
                             上下文.push(模型訊息.clone().轉為永久所有權());
 
-                            for 工具 in 工具集 {
+                            let mut 中止對話 = false;
+                            for (工具序, 工具) in 工具集.iter().enumerate() {
+                                if 狀態追蹤.記錄呼叫(&工具.function.name, &工具.function.arguments) == adapter::重複判斷::重複動作 {
+                                    println!("[狀態] 偵測到重複的動作（同一工具與參數出現兩次），已中斷並切換為提示模式");
+                                    adapter::設值("", "teaching_mode", "hint");
+                                    補齊工具回覆(&mut 上下文, &工具集[工具序..], "[系統] 因重複動作中斷，此工具未執行");
+                                    中止對話 = true;
+                                    break;
+                                }
                                 println!("[系統] {} 請求執行工具: {}", 適配器.名稱(), 工具.function.name);
                                 // 高風險操作：CLI 用終端機問，必須本人輸入 y 才放行
                                 let 放行 = match adapter::高風險原因(
@@ -781,13 +840,23 @@ async fn 命令列模式() -> 結局<()> {
                                 println!("[工具回報] {}", 執行結果.trim());
                                 let 工具回覆 = Message {
                                     role: Cow::Borrowed("tool"),
-                                    content: Some(Cow::Owned(執行結果)),
+                                    content: Some(Cow::Owned(執行結果.clone())),
                                     tool_calls: None,
                                     tool_call_id: Some(工具.id.clone()),
                                     圖片: Vec::new(),
                                     推理: None,
                                 };
                                 上下文.push(工具回覆);
+                                if 狀態追蹤.記錄結果(&執行結果) == adapter::重複判斷::重複錯誤 {
+                                    println!("[狀態] 同樣的錯誤出現兩次，已中斷並切換為提示模式");
+                                    adapter::設值("", "teaching_mode", "hint");
+                                    補齊工具回覆(&mut 上下文, &工具集[工具序 + 1..], "[系統] 因重複錯誤中斷，此工具未執行");
+                                    中止對話 = true;
+                                    break;
+                                }
+                            }
+                            if 中止對話 {
+                                break;
                             }
 
                             // 4. 在執行完工具準備進入下一輪前，檢查是否已達最大步數上限
@@ -826,3 +895,66 @@ async fn 命令列模式() -> 結局<()> {
     Ok(())
 }
 
+
+
+#[cfg(test)]
+mod 測試 {
+    use super::*;
+
+    fn 簡單訊息(角色: &str, 內文: &str) -> Message<'static> {
+        Message::由存檔(角色.to_string(), Some(內文.to_string()), None, None, None)
+    }
+
+    #[test]
+    fn 裁剪預算內不動() {
+        let mut 訊息 = vec![簡單訊息("system", "系統"), 簡單訊息("user", "你好"), 簡單訊息("assistant", "嗨")];
+        assert_eq!(裁剪訊息(&mut 訊息, 10_000), 0);
+        assert_eq!(訊息.len(), 3);
+    }
+
+    #[test]
+    fn 超預算丟最舊整輪保留系統與最後一輪() {
+        let 長文 = "字".repeat(400);
+        let mut 訊息 = vec![簡單訊息("system", "系統提示")];
+        for i in 0..5 {
+            訊息.push(簡單訊息("user", &format!("第{}題{}", i, 長文)));
+            訊息.push(簡單訊息("assistant", "回答"));
+        }
+        let 丟 = 裁剪訊息(&mut 訊息, 1_000);
+        assert!(丟 > 0);
+        assert_eq!(訊息.first().unwrap().role, "system");
+        assert_eq!(訊息.len() >= 2, true);
+        // 最後一輪 user 一定要留著
+        let 最後user = 訊息.iter().rev().find(|m| m.role == "user").unwrap();
+        assert!(最後user.content.as_deref().unwrap_or("").starts_with("第4題"));
+    }
+
+    #[test]
+    fn 只剩最後一輪不再裁() {
+        let 長文 = "字".repeat(3_000);
+        let mut 訊息 = vec![簡單訊息("user", &長文)];
+        assert_eq!(裁剪訊息(&mut 訊息, 100), 0);
+        assert_eq!(訊息.len(), 1);
+    }
+
+    #[test]
+    fn 工具回合整輪一起丟不拆配對() {
+        let mut 訊息 = vec![
+            簡單訊息("user", "舊問題"),
+            Message::由存檔(
+                "assistant".into(),
+                None,
+                Some(serde_json::json!([{"id":"c1","type":"function","function":{"name":"bash","arguments":"ls"}}])),
+                None,
+                None,
+            ),
+            Message::由存檔("tool".into(), Some("很長的工具輸出".repeat(200)), None, Some("c1".into()), None),
+            簡單訊息("user", "新問題"),
+        ];
+        let 丟 = 裁剪訊息(&mut 訊息, 500);
+        assert_eq!(丟, 1);
+        assert_eq!(訊息.len(), 1);
+        assert_eq!(訊息[0].role, "user");
+        assert_eq!(訊息[0].content.as_deref(), Some("新問題"));
+    }
+}

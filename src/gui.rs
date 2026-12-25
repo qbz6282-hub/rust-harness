@@ -170,7 +170,7 @@ fn 目前記憶體MB() -> String {
 }
 
 use crate::adapter::{self, 後端種類, 後端適配器, 工具策略, 思考模式, 教學模式};
-use crate::{結局, 對話請求, 對話響應, Message, 讀取後端選擇};
+use crate::{結局, 對話請求, 對話響應, Message, ToolCall, 讀取後端選擇};
 
 const 最大工具步數: usize = 12;
 
@@ -417,6 +417,8 @@ enum 指令 {
     切換後端(後端種類, String),
     /// config.json 被外部修改：用新設定重建適配器（不清對話）
     重載後端(後端種類, String),
+    /// config.json 的 mcp_servers 變更：關舊啟新、更新 MCP 工具清單
+    重載MCP,
     改模型(String),
     設工具(工具策略),
     設系統提示詞(String),
@@ -917,25 +919,20 @@ fn 同步會話清單(回報送: &Sender<回報>, ctx: &egui::Context, 會話集
     ));
 }
 
-/// 穩定的狀態雜湊：同一個字串永遠得到同一個值，用來偵測「重複的動作／錯誤」
-fn 雜湊字串(文: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    文.hash(&mut h);
-    h.finish()
-}
 
-/// 粗略判斷工具結果是不是錯誤訊息（給狀態雜湊偵測用）
-fn 像錯誤(結果: &str) -> bool {
-    let 文 = 結果.trim();
-    if 文.is_empty() {
-        return false;
+/// 工具沒執行完就被中斷時，替剩下的 tool_calls 補上說明回覆——
+/// 否則 assistant 的 tool_calls 配不到 tool 回覆，下一輪請求會被後端 400 拒絕。
+fn 補齊工具回覆(上下文: &mut Vec<Message<'static>>, 工具集: &[ToolCall], 說明: &str) {
+    for 工具 in 工具集 {
+        上下文.push(Message {
+            role: Cow::Borrowed("tool"),
+            content: Some(Cow::Owned(說明.to_string())),
+            tool_calls: None,
+            tool_call_id: Some(工具.id.clone()),
+            圖片: Vec::new(),
+            推理: None,
+        });
     }
-    const 關鍵: [&str; 12] = [
-        "[阻斷]", "[攔截]", "[錯誤]", "[未知工具]", "[MCP 錯誤]", "失敗", "不存在", "未提供",
-        "error", "Error", "not found", "command not found",
-    ];
-    關鍵.iter().any(|k| 文.contains(k))
 }
 
 /// 高風險操作的人工確認：送請求給 GUI，阻塞等學生按下確認或取消。
@@ -1206,61 +1203,80 @@ async fn 處理指令(
 
             let 利器 = 建立利器(適配器.種類());
             // 狀態雜湊：同一個工具+參數、或同一段錯誤，出現第二次就中斷並切換提示模式
-            let mut 狀態雜湊: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+            let mut 狀態追蹤 = adapter::狀態追蹤::default();
 
             '對話: for 第幾步 in 0..=最大工具步數 {
                 if adapter::已停止() {
                     推送(回報送, ctx, 回報::一行("[系統] 已停止（機關停擺）".into()));
                     break '對話;
                 }
-                // 每次迴圈都重新從最新「上下文」組裝請求，模型才看得到上一步的工具結果
-                let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
-                    上下文.clone()
-                } else {
-                    let mut 暫時 = vec![Message::起會("system", 完整系統提示詞.as_str())];
-                    暫時.extend(上下文.iter().cloned());
-                    暫時
-                };
-                // 送出前裁剪：超過預算就丟最舊的整輪對話，避免上下文爆窗
+                // 超窗自動降預算重試：第一次用正常預算，若後端回「超過上下文窗口」就砍半再試
                 let 基礎預算: usize =
                     adapter::設定值("", "context_budget_chars", "CONTEXT_BUDGET_CHARS", "24000")
                         .parse()
                         .unwrap_or(24_000);
-                // 模型自主模式把預算放寬四倍：讓它有空間自己裁剪，
-                // 但保留上限，避免模型完全不管導致上下文爆掉
-                let 預算 = if 模型管上下文() { 基礎預算 * 4 } else { 基礎預算 };
-                let 丟棄 = crate::裁剪訊息(&mut 請求訊息, 預算);
-                if 丟棄 > 0 {
-                    推送(
-                        回報送,
-                        ctx,
-                        回報::一行(format!(
-                            "[上下文] 已丟棄最舊的 {} 輪對話（超出預算 {} 字元）",
-                            丟棄, 預算
-                        )),
-                    );
-                }
-                let 請求資訊 = 對話請求 {
-                    model: Cow::Borrowed(適配器.模型()),
-                    messages: &請求訊息,
-                    tools: Some(&利器),
-                };
-
-                // 串流：模型的增量邊到邊送給 GUI 顯示；最後仍組成一整包回應給下面解析
-                let mut 串流了內容 = false;
-                let mut 串流了推理 = false;
-                let 緩衝字段 = {
-                    let mut 回呼 = |片段: adapter::串流事件| {
-                        match &片段 {
-                            adapter::串流事件::內容(文) if !文.is_empty() => 串流了內容 = true,
-                            adapter::串流事件::推理(文) if !文.is_empty() => 串流了推理 = true,
-                            _ => {}
-                        }
-                        推送(回報送, ctx, 回報::串流片段(片段));
+                // 模型自主模式把預算放寬四倍，但保留上限
+                let 初始預算 = if 模型管上下文() { 基礎預算 * 4 } else { 基礎預算 };
+                let mut 預算 = 初始預算;
+                let mut 重試次數 = 0;
+                let (緩衝結果, 串流了內容, 串流了推理) = loop {
+                    // 每次迴圈都重新從最新「上下文」組裝請求，模型才看得到上一步的工具結果
+                    let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
+                        上下文.clone()
+                    } else {
+                        let mut 暫時 = vec![Message::起會("system", 完整系統提示詞.as_str())];
+                        暫時.extend(上下文.iter().cloned());
+                        暫時
                     };
-                    adapter::寄柬串流(用戶, &**適配器, &請求資訊, &mut 回呼).await
+                    let 丟棄 = crate::裁剪訊息(&mut 請求訊息, 預算);
+                    if 丟棄 > 0 {
+                        推送(
+                            回報送,
+                            ctx,
+                            回報::一行(format!(
+                                "[上下文] 已丟棄最舊的 {} 輪對話（超出預算 {} 字元）",
+                                丟棄, 預算
+                            )),
+                        );
+                    }
+                    let 請求資訊 = 對話請求 {
+                        model: Cow::Borrowed(適配器.模型()),
+                        messages: &請求訊息,
+                        tools: Some(&利器),
+                    };
+
+                    // 串流：增量邊到邊送給 GUI 顯示；最後仍組成一整包回應
+                    let mut 本次內容 = false;
+                    let mut 本次推理 = false;
+                    let 這次 = {
+                        let mut 回呼 = |片段: adapter::串流事件| {
+                            match &片段 {
+                                adapter::串流事件::內容(文) if !文.is_empty() => 本次內容 = true,
+                                adapter::串流事件::推理(文) if !文.is_empty() => 本次推理 = true,
+                                _ => {}
+                            }
+                            推送(回報送, ctx, 回報::串流片段(片段));
+                        };
+                        adapter::寄柬串流(用戶, &**適配器, &請求資訊, &mut 回呼).await
+                    };
+                    match 這次 {
+                        Ok(b) => break (Ok(b), 本次內容, 本次推理),
+                        Err(e) if adapter::是上下文過長(&e.to_string()) && 預算 > 400 && 重試次數 < 4 && !adapter::已停止() => {
+                            重試次數 += 1;
+                            預算 = (預算 / 2).max(400);
+                            推送(
+                                回報送,
+                                ctx,
+                                回報::一行(format!(
+                                    "[上下文] 超過模型窗口，自動降預算重試（新預算 {} 字元）",
+                                    預算
+                                )),
+                            );
+                        }
+                        Err(e) => break (Err(e), false, false),
+                    }
                 };
-                let 緩衝字段 = match 緩衝字段 {
+                let 緩衝字段 = match 緩衝結果 {
                     Ok(b) => b,
                     Err(e) => {
                         if adapter::已停止() {
@@ -1302,8 +1318,31 @@ async fn 處理指令(
                     推送(回報送, ctx, 回報::一行("[警告] 模型未回傳任何選項".into()));
                     break;
                 };
-                let 模型訊息 = 首選.訊息;
+                let mut 模型訊息 = 首選.訊息;
                 let 允許工具 = 適配器.送出工具();
+                // 保險：小模型把工具呼叫寫成 <tool_call> 文字但後端沒解析出來時，自己補解析
+                if 允許工具
+                    && 模型訊息.tool_calls.as_ref().map(|g| g.is_empty()).unwrap_or(true)
+                    && let Some(內文) = 模型訊息.content.as_deref().map(str::to_string)
+                    && 內文.contains("<tool_call>")
+                {
+                    let 對 = adapter::解析內嵌工具呼叫(&內文);
+                    if !對.is_empty() {
+                        let 乾淨 = adapter::去除工具呼叫區塊(&內文);
+                        推送(
+                            回報送,
+                            ctx,
+                            回報::一行(format!("[工具] 從文字裡解析出 {} 個工具呼叫（補救格式）", 對.len())),
+                        );
+                        模型訊息.content = if 乾淨.is_empty() { None } else { Some(Cow::Owned(乾淨)) };
+                        模型訊息.tool_calls = Some(
+                            對.iter()
+                                .enumerate()
+                                .map(|(i, (n, a))| ToolCall::新建(i, n, a))
+                                .collect(),
+                        );
+                    }
+                }
 
                 if let Some(工具集) = 模型訊息
                     .tool_calls
@@ -1311,12 +1350,17 @@ async fn 處理指令(
                     .filter(|組| 允許工具 && !組.is_empty())
                 {
                     上下文.push(模型訊息.clone().轉為永久所有權());
-                    for 工具 in 工具集 {
-                        // 同一個工具、同一組參數出現第二次 → 模型在原地打轉，中斷重試
-                        let 呼叫鍵 = 雜湊字串(&format!("{}|{}", 工具.function.name, 工具.function.arguments));
-                        let 呼叫次數 = 狀態雜湊.entry(呼叫鍵).or_insert(0);
-                        *呼叫次數 += 1;
-                        if *呼叫次數 >= 2 {
+                    let mut 中止對話 = false;
+                    for (工具序, 工具) in 工具集.iter().enumerate() {
+                        if adapter::已停止() {
+                            補齊工具回覆(上下文, &工具集[工具序..], "[系統] 已停止（機關停擺），此工具未執行");
+                            中止對話 = true;
+                            break;
+                        }
+                        // 同一個工具、同一組參數出現第二次 → 模型在原地打轉，中斷並切提示模式
+                        if 狀態追蹤.記錄呼叫(&工具.function.name, &工具.function.arguments)
+                            == adapter::重複判斷::重複動作
+                        {
                             推送(
                                 回報送,
                                 ctx,
@@ -1324,14 +1368,16 @@ async fn 處理指令(
                             );
                             adapter::設值("", "teaching_mode", "hint");
                             推送(回報送, ctx, 回報::強制教學模式(教學模式::提示));
-                            break '對話;
+                            補齊工具回覆(上下文, &工具集[工具序..], "[系統] 因重複動作中斷，此工具未執行");
+                            中止對話 = true;
+                            break;
                         }
                         推送(
                             回報送,
                             ctx,
                             回報::一行(format!("[工具] {}", 工具.function.name)),
                         );
-                        // 高風險操作：必須學生親手確認（不依賴提示詞，防模型被說服或繞過）
+                        // 高風險操作：必須學生親手確認（不依賴提示詞）
                         let 風險 = adapter::高風險原因(
                             &工具.function.name,
                             &工具.function.arguments,
@@ -1384,29 +1430,29 @@ async fn 處理指令(
                             ctx,
                             回報::一行(format!("[工具結果] {}", 執行結果.trim())),
                         );
-                        if 像錯誤(&執行結果) {
-                            let 錯鍵 = 雜湊字串(&執行結果);
-                            let 錯次數 = 狀態雜湊.entry(錯鍵).or_insert(0);
-                            *錯次數 += 1;
-                            if *錯次數 >= 2 {
-                                推送(
-                                    回報送,
-                                    ctx,
-                                    回報::一行("[狀態] 同樣的錯誤出現兩次，已中斷重試並強制切換為提示模式".into()),
-                                );
-                                adapter::設值("", "teaching_mode", "hint");
-                                推送(回報送, ctx, 回報::強制教學模式(教學模式::提示));
-                                break '對話;
-                            }
-                        }
                         上下文.push(Message {
                             role: Cow::Borrowed("tool"),
-                            content: Some(Cow::Owned(執行結果)),
+                            content: Some(Cow::Owned(執行結果.clone())),
                             tool_calls: None,
                             tool_call_id: Some(工具.id.clone()),
                             圖片: Vec::new(),
                             推理: None,
                         });
+                        if 狀態追蹤.記錄結果(&執行結果) == adapter::重複判斷::重複錯誤 {
+                            推送(
+                                回報送,
+                                ctx,
+                                回報::一行("[狀態] 同樣的錯誤出現兩次，已中斷重試並強制切換為提示模式".into()),
+                            );
+                            adapter::設值("", "teaching_mode", "hint");
+                            推送(回報送, ctx, 回報::強制教學模式(教學模式::提示));
+                            補齊工具回覆(上下文, &工具集[工具序 + 1..], "[系統] 因重複錯誤中斷，此工具未執行");
+                            中止對話 = true;
+                            break;
+                        }
+                    }
+                    if 中止對話 {
+                        break '對話;
                     }
                     if 第幾步 == 最大工具步數 {
                         推送(
@@ -1485,6 +1531,19 @@ async fn 處理指令(
                 回報::一行(format!("[錯誤] 重新載入後端失敗：{}", e)),
             ),
         },
+
+        指令::重載MCP => {
+            let 數量 = crate::mcp::重載(&adapter::mcp設定()).await;
+            let 工具數 = crate::mcp::工具清單().len();
+            推送(
+                回報送,
+                ctx,
+                回報::一行(format!(
+                    "[MCP] 設定已更新：{} 個伺服器、{} 個 MCP 工具（下一則對話生效）",
+                    數量, 工具數
+                )),
+            );
+        }
 
         指令::改模型(名稱) => {
             適配器.改模型(名稱);
@@ -1895,6 +1954,9 @@ impl GuiApp {
         let 後端相關 = ["backend", "deepseek", "coarena", "providers", "tools"];
         if 後端相關.iter().any(|k| 舊快照.get(k) != 新快照.get(k)) {
             let _ = self.指令送.send(指令::重載後端(種類, 新供應商));
+        }
+        if 舊快照.get("mcp_servers") != 新快照.get("mcp_servers") {
+            let _ = self.指令送.send(指令::重載MCP);
         }
         self.聊天記錄.push("[系統] 已重新載入 config.json".to_string());
     }
@@ -2882,8 +2944,8 @@ impl eframe::App for GuiApp {
                         套用 |= ui.color_edit_button_srgba(&mut self.外觀.漸層迄).changed();
                     });
                     ui.horizontal(|ui| {
-                        if ui.button("選擇背景圖片…").clicked() {
-                            if let Some(路徑) = rfd::FileDialog::new()
+                        if ui.button("選擇背景圖片…").clicked()
+                            && let Some(路徑) = rfd::FileDialog::new()
                                 .set_title("選擇背景圖片")
                                 .add_filter("圖片", &["png", "jpg", "jpeg", "bmp", "webp"])
                                 .pick_file()
@@ -2892,7 +2954,6 @@ impl eframe::App for GuiApp {
                                 套用 = true;
                                 存檔 = true;
                             }
-                        }
                         if self.外觀.背景圖.is_some() && ui.button("移除背景圖片").clicked() {
                             self.外觀.背景圖 = None;
                             套用 = true;
@@ -3126,18 +3187,6 @@ mod 測試 {
         let 無 = Message::起會("user", "hi");
         let 值2 = serde_json::to_value(&無).unwrap();
         assert!(值2.get("reasoning_content").is_none());
-    }
-
-    #[test]
-    fn 像錯誤判斷與雜湊穩定() {
-        assert!(像錯誤("[攔截] 高風險指令（刪除根目錄）"));
-        assert!(像錯誤("bash: command not found"));
-        assert!(像錯誤("[write_file] 寫入失敗"));
-        assert!(!像錯誤("hello world"));
-        assert!(!像錯誤(""));
-        // 同字串必同雜湊、不同字串要不同（否則偵測會誤判）
-        assert_eq!(雜湊字串("abc"), 雜湊字串("abc"));
-        assert_ne!(雜湊字串("abc"), 雜湊字串("abd"));
     }
 
     #[test]

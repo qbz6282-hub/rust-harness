@@ -3155,6 +3155,158 @@ fn 格式化搜索結果(結果陣列: &[Value]) -> String {
 ") }
 }
 
+/// 穩定的字串雜湊（同一個字串永遠同值，給狀態追蹤用）
+fn 雜湊字串(文: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    文.hash(&mut h);
+    h.finish()
+}
+
+/// 粗略判斷工具結果是不是錯誤訊息（給狀態追蹤用）
+pub(crate) fn 像錯誤(結果: &str) -> bool {
+    let 文 = 結果.trim();
+    if 文.is_empty() {
+        return false;
+    }
+    const 關鍵: [&str; 12] = [
+        "[阻斷]", "[攔截]", "[錯誤]", "[未知工具]", "[MCP 錯誤]", "失敗", "不存在", "未提供",
+        "error", "Error", "not found", "command not found",
+    ];
+    關鍵.iter().any(|k| 文.contains(k))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum 重複判斷 {
+    正常,
+    重複動作,
+    重複錯誤,
+}
+
+/// 狀態雜湊追蹤：偵測模型是否在原地打轉（同一工具同參數、或同一段錯誤重複兩次）。
+/// GUI 與 CLI 共用（原本寫死在 GUI 裡，CLI 沒有這道保護）。
+#[derive(Default)]
+pub struct 狀態追蹤 {
+    呼叫: std::collections::HashMap<u64, u32>,
+    錯誤: std::collections::HashMap<u64, u32>,
+}
+
+impl 狀態追蹤 {
+    /// 執行工具「之前」呼叫；回傳 `重複動作` 代表該中斷（呼叫端不要執行）
+    pub fn 記錄呼叫(&mut self, 工具名: &str, 參數: &str) -> 重複判斷 {
+        let 鍵 = 雜湊字串(&format!("{}|{}", 工具名, 參數));
+        let 次 = self.呼叫.entry(鍵).or_insert(0);
+        *次 += 1;
+        if *次 >= 2 { 重複判斷::重複動作 } else { 重複判斷::正常 }
+    }
+
+    /// 執行工具「之後」呼叫；回傳 `重複錯誤` 代表該中斷
+    pub fn 記錄結果(&mut self, 結果: &str) -> 重複判斷 {
+        if !像錯誤(結果) {
+            return 重複判斷::正常;
+        }
+        let 鍵 = 雜湊字串(結果);
+        let 次 = self.錯誤.entry(鍵).or_insert(0);
+        *次 += 1;
+        if *次 >= 2 { 重複判斷::重複錯誤 } else { 重複判斷::正常 }
+    }
+}
+
+/// 判斷後端的錯誤訊息是不是「上下文超過模型窗口」——這類錯誤可以降預算重試
+pub fn 是上下文過長(訊息: &str) -> bool {
+    let 小 = 訊息.to_ascii_lowercase();
+    const 關鍵: [&str; 12] = [
+        "context length", "context_length", "context window", "context_length_exceeded",
+        "exceeds the context", "exceeds context", "input is too long", "too many tokens",
+        "reduce the length", "num_ctx", "maximum context", "context size",
+    ];
+    關鍵.iter().any(|k| 小.contains(k))
+}
+
+/// 從模型的純文字裡解析 `<tool_call>` 區塊，回傳 [(工具名, 參數 JSON 字串)]。
+///
+/// 小模型（特別是 3B 本地模型）有時會把工具呼叫直接寫在正文，後端沒解析出來，
+/// 結果 tool_calls 是空的、正文卻露著標籤。支援兩種格式：
+/// JSON：`<tool_call>{"name":"f","arguments":{...}}</tool_call>`
+/// XML：`<tool_call><function=f><parameter=k>v</parameter></function></tool_call>`
+pub fn 解析內嵌工具呼叫(文字: &str) -> Vec<(String, String)> {
+    let mut 出 = Vec::new();
+    let mut 其餘 = 文字;
+    while let Some(起) = 其餘.find("<tool_call>") {
+        let 內文起 = 起 + "<tool_call>".len();
+        let Some(終) = 其餘[內文起..].find("</tool_call>") else {
+            break;
+        };
+        if let Some(對) = 解析單一工具區塊(其餘[內文起..內文起 + 終].trim()) {
+            出.push(對);
+        }
+        其餘 = &其餘[內文起 + 終 + "</tool_call>".len()..];
+    }
+    出
+}
+
+/// 把 `<tool_call>...</tool_call>` 區塊從正文去掉，回傳剩下的自然語言部分
+pub fn 去除工具呼叫區塊(文字: &str) -> String {
+    let mut 出 = String::new();
+    let mut 其餘 = 文字;
+    while let Some(起) = 其餘.find("<tool_call>") {
+        出.push_str(&其餘[..起]);
+        let 內文起 = 起 + "<tool_call>".len();
+        match 其餘[內文起..].find("</tool_call>") {
+            Some(終) => 其餘 = &其餘[內文起 + 終 + "</tool_call>".len()..],
+            None => return 出.trim().to_string(),
+        }
+    }
+    出.push_str(其餘);
+    出.trim().to_string()
+}
+
+fn 解析單一工具區塊(區塊: &str) -> Option<(String, String)> {
+    let 區塊 = 區塊.trim();
+    if 區塊.starts_with('{') {
+        let 值: Value = serde_json::from_str(區塊).ok()?;
+        let 名 = 值.get("name").and_then(Value::as_str)?.trim().to_string();
+        if 名.is_empty() {
+            return None;
+        }
+        let 參 = match 值.get("arguments") {
+            Some(Value::String(s)) => {
+                if serde_json::from_str::<Value>(s).is_ok() {
+                    s.clone()
+                } else {
+                    json!(s).to_string()
+                }
+            }
+            Some(v) => v.to_string(),
+            None => "{}".to_string(),
+        };
+        return Some((名, 參));
+    }
+
+    // XML：從 <function=...> 開始找
+    let 開 = 區塊.find("<function=")?;
+    let 名起 = 開 + "<function=".len();
+    let 名終 = 區塊[名起..].find('>')?;
+    let 名 = 區塊[名起..名起 + 名終].trim().to_string();
+    if 名.is_empty() {
+        return None;
+    }
+    let mut 參數 = serde_json::Map::new();
+    let mut 其餘 = &區塊[名起 + 名終 + 1..];
+    while let Some(p起) = 其餘.find("<parameter=") {
+        let k起 = p起 + "<parameter=".len();
+        let k終 = 其餘[k起..].find('>')?;
+        let 鍵 = 其餘[k起..k起 + k終].trim().to_string();
+        let 值起 = k起 + k終 + 1;
+        let 值終 = 其餘[值起..].find("</parameter>")?;
+        let 原始值 = 其餘[值起..值起 + 值終].trim();
+        let 值: Value = serde_json::from_str(原始值).unwrap_or_else(|_| json!(原始值));
+        參數.insert(鍵, 值);
+        其餘 = &其餘[值起 + 值終 + "</parameter>".len()..];
+    }
+    Some((名, Value::Object(參數).to_string()))
+}
+
 /// 停止旗標：GUI 按下「機關停擺」時設為 true，串流迴圈看到就收手（保留已生成的部分）。
 static 停止旗標: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -4071,6 +4223,56 @@ mod 測試 {
         assert_eq!(思考值("false"), json!(false));
         assert_eq!(思考值("high"), json!("high"));
         assert_eq!(思考值("none"), json!("none"));
+    }
+
+    #[test]
+    fn 狀態追蹤抓到重複() {
+        let mut 追蹤 = 狀態追蹤::default();
+        // 同一工具同參數：第一次正常、第二次重複動作
+        assert_eq!(追蹤.記錄呼叫("bash", "{\"command\":\"ls\"}"), 重複判斷::正常);
+        assert_eq!(追蹤.記錄呼叫("bash", "{\"command\":\"pwd\"}"), 重複判斷::正常);
+        assert_eq!(追蹤.記錄呼叫("bash", "{\"command\":\"ls\"}"), 重複判斷::重複動作);
+
+        // 錯誤：第一次正常、第二次重複錯誤；正常結果不算
+        let mut 追蹤2 = 狀態追蹤::default();
+        assert_eq!(追蹤2.記錄結果("正常輸出"), 重複判斷::正常);
+        assert_eq!(追蹤2.記錄結果("正常輸出"), 重複判斷::正常);
+        assert_eq!(追蹤2.記錄結果("[攔截] 高風險指令"), 重複判斷::正常);
+        assert_eq!(追蹤2.記錄結果("[攔截] 高風險指令"), 重複判斷::重複錯誤);
+
+        assert!(像錯誤("[阻斷] 路徑穿越"));
+        assert!(像錯誤("command not found"));
+        assert!(!像錯誤("編譯成功"));
+    }
+
+    #[test]
+    fn 內嵌工具呼叫解析() {
+        // JSON 型
+        let 出 = 解析內嵌工具呼叫(r#"前言<tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</tool_call>後面"#);
+        assert_eq!(出.len(), 1);
+        assert_eq!(出[0].0, "read_file");
+        let 參: Value = serde_json::from_str(&出[0].1).unwrap();
+        assert_eq!(參["path"], "a.txt");
+        assert_eq!(去除工具呼叫區塊(r#"前言<tool_call>{"name":"x"}</tool_call>後面"#), "前言後面");
+
+        // XML 型（Nanbeige 模板格式）
+        let xml = "<tool_call>\n<function=write_file>\n<parameter=path>\nout/a.py\n</parameter>\n<parameter=content>\nprint(1)\n</parameter>\n</function>\n</tool_call>";
+        let 出 = 解析內嵌工具呼叫(xml);
+        assert_eq!(出.len(), 1);
+        assert_eq!(出[0].0, "write_file");
+        let 參: Value = serde_json::from_str(&出[0].1).unwrap();
+        assert_eq!(參["path"], "out/a.py");
+        assert_eq!(參["content"], "print(1)");
+
+        // 多個、非工具文字不誤判
+        assert!(解析內嵌工具呼叫("沒有工具的普通回答").is_empty());
+        let 兩個 = format!("<tool_call>{{\"name\":\"a\",\"arguments\":{{}}}}</tool_call><tool_call>{{\"name\":\"b\"}}</tool_call>");
+        assert_eq!(解析內嵌工具呼叫(&兩個).len(), 2);
+
+        // 超窗判斷
+        assert!(是上下文過長("HTTP 400：the input length exceeds the context length"));
+        assert!(是上下文過長("context_length_exceeded"));
+        assert!(!是上下文過長("HTTP 401 Unauthorized"));
     }
 
     #[test]
