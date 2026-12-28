@@ -513,7 +513,9 @@ pub fn 教學模式現值() -> 教學模式 {
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| {
-            v.get("teaching_mode")
+            // GUI 寫入用新鍵「教師模式」，舊 config 可能還是 teaching_mode，兩者都認
+            v.get("教師模式")
+                .or_else(|| v.get("teaching_mode"))
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
@@ -569,7 +571,13 @@ pub fn 思考模式現值() -> 思考模式 {
     let 名 = std::fs::read_to_string(設定檔位置())
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.get("thinking").and_then(Value::as_str).map(str::to_string))
+        .and_then(|v| {
+            // 新鍵「是否思考」優先，舊鍵 thinking 相容
+            v.get("是否思考")
+                .or_else(|| v.get("thinking"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| std::env::var("THINKING_MODE").ok())
         .unwrap_or_default();
     思考模式::解析(&名).unwrap_or(思考模式::自動)
@@ -677,7 +685,7 @@ pub const 自我驗證提示: &str =
     "【自我驗證】當使用者明確要求你寫程式、修改程式，或要求把程式完善時，\
      完成修改後不要只回覆「應該可以了」——主動用 bash 執行你產出的東西（編譯、執行、跑測試），\
      觀察終端輸出有沒有錯誤；有錯就自己修正並重跑，直到通過。\
-     若確實無法執行（需要硬體、需要互動輸入、沒有對應的編譯器或環境），才停下並在回覆中說明原因。\
+     若確實無法執行（需要硬體(arduino-cli compile無須硬體即可驗證是否能編譯)、需要互動輸入、沒有對應的編譯器或環境），才停下並在回覆中說明原因。\
      回覆時簡短交代你跑了什麼、結果如何。";
 
 /// 把教學提示併進系統訊息。
@@ -2144,13 +2152,13 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
             }
             let 路徑 = 淨化容器路徑(路徑, 證據路徑);
 
-            // ① 讀出原文
+            // 一、讀出原文
             let 檔案內容 = match 讀檔內容(證據路徑, &路徑).await {
                 Ok(文) => 文,
                 Err(e) => return e.to_string(),
             };
 
-            // ② 確認 old_string 真的存在、且唯一
+            // 二、確認 old_string 真的存在、且唯一
             let 出現次數 = 檔案內容.matches(原文).count();
             if 出現次數 == 0 {
                 return format!(
@@ -2980,8 +2988,8 @@ async fn 容器執事(證據路徑: &str, 映像: &str, 容器內指令: &str, �
     // 症狀就是 bash 收到殘缺腳本、報 "unexpected EOF while looking for matching '".
     let (腳本, 起始目錄) = 環境.準備腳本(證據路徑, 容器內指令);
 
-    let 熔斷秒數: u64 = 設定值("container", "timeout_secs", "CONTAINER_TIMEOUT_SECS", "30")
-        .parse().unwrap_or(30);
+    let 熔斷秒數: u64 = 設定值("container", "timeout_secs", "CONTAINER_TIMEOUT_SECS", "160")
+        .parse().unwrap_or(190);
     容器執行次數.fetch_add(1, Ordering::Relaxed);
     // 已經確定這個環境不支援 cgroup 時，就別再帶限制去撞一次失敗的啟動
     let mut 退讓 = !CGROUP可用.load(Ordering::Relaxed);
@@ -3212,6 +3220,33 @@ impl 狀態追蹤 {
     }
 }
 
+/// 判斷錯誤是不是後端限流（HTTP 429）。這類錯誤可以等一下再重試。
+pub fn 是限流(訊息: &str) -> bool {
+    let 低 = 訊息.to_ascii_lowercase();
+    訊息.contains("HTTP 429") || 低.contains("too many requests") || 低.contains("rate limit")
+}
+
+/// 從錯誤訊息裡猜出該等幾秒：優先讀 `[Retry-After: N 秒]`，
+/// 其次看像 Coarena 這種直接寫在 body 裡的 "try again in 44s"。
+pub fn 限流等待秒數(訊息: &str) -> Option<u64> {
+    if let Some(位) = 訊息.find("[Retry-After:") {
+        let 尾 = &訊息[位 + "[Retry-After:".len()..];
+        let 數字: String = 尾.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(秒) = 數字.parse::<u64>() {
+            return Some(秒);
+        }
+    }
+    let 低 = 訊息.to_ascii_lowercase();
+    if let Some(位) = 低.find("try again in ") {
+        let 尾 = &低[位 + "try again in ".len()..];
+        let 數字: String = 尾.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(秒) = 數字.parse::<u64>() {
+            return Some(秒);
+        }
+    }
+    None
+}
+
 /// 判斷後端的錯誤訊息是不是「上下文超過模型窗口」——這類錯誤可以降預算重試
 pub fn 是上下文過長(訊息: &str) -> bool {
     let 小 = 訊息.to_ascii_lowercase();
@@ -3323,7 +3358,7 @@ pub fn 已停止() -> bool {
 /// 不能只在「收到下一個片段」時檢查旗標——後端若無視 stream 直接回整包 JSON、
 /// 或正在等回應標頭／等下一塊，旗標就永遠輪不到檢查，按鈕等於沒反應。
 /// 用 select! + 80ms 輪詢，任何等待點都能被中斷。
-async fn 等或停止<F: std::future::Future>(未來: F) -> Option<F::Output> {
+pub(crate) async fn 等或停止<F: std::future::Future>(未來: F) -> Option<F::Output> {
     tokio::pin!(未來);
     loop {
         if 已停止() {
@@ -3499,6 +3534,8 @@ async fn 收集串流(
 }
 
 /// 所有後端共用的 HTTP 傳輸層；適配器只負責給出端點、標頭與格式翻譯。
+///
+/// 非串流包裝（內部直接轉呼叫 `寄柬串流`）；GUI 走的是 `寄柬串流`，CLI 兩者皆可。
 #[allow(dead_code)] // 不串流的包裝，保留給未來或外部呼叫
 pub async fn 寄柬(
     用戶: &Client,
@@ -3512,6 +3549,9 @@ pub async fn 寄柬(
 ///
 /// 請求一律以 SSE（`stream: true`）送出。若後端無視 stream 直接回一整包 JSON
 /// （Content-Type 不是 text/event-stream），就照非串流處理，回呼不會被呼叫。
+///
+/// GUI 對應：`gui.rs` 的背景工作執行緒送訊息時呼叫的就是這個函式（`adapter::寄柬串流`），
+/// 串流片段透過回報通道（`回報::串流片段`）送回主執行緒即時顯示。
 pub async fn 寄柬串流(
     用戶: &Client,
     適配器: &dyn 後端適配器,
@@ -3523,6 +3563,7 @@ pub async fn 寄柬串流(
     }
     // 每次發請求前確認本機引擎還活著（WSL 可能中途重啟讓它消失）。
     // 已就緒時只是一個 TCP 探測（<1ms）；非本機端點直接略過。
+    // GUI 的送出流程（gui.rs 背景執行緒 → 寄柬串流）也會經過這裡，所以 GUI 不必另外呼叫。
     if let Err(e) = 確保本機引擎執行中(適配器).await {
         eprintln!("[警告] {}", e);
     }
@@ -3561,12 +3602,22 @@ pub async fn 寄柬串流(
     };
     let 狀態 = 善.status();
     if !狀態.is_success() {
+        // 429 這類限流回應通常會帶 Retry-After；記在錯誤訊息裡，上層才能照著等而不是盲目重試。
+        let 重試秒數 = 善
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
         let 原始 = Vec::from(善.bytes().await?);
+        let 重試附註 = 重試秒數
+            .map(|秒| format!("\n[Retry-After: {} 秒]", 秒))
+            .unwrap_or_default();
         return Err(format!(
-            "[{}] HTTP {}：{}",
+            "[{}] HTTP {}：{}{}",
             適配器.名稱(),
             狀態,
-            String::from_utf8_lossy(&原始)
+            String::from_utf8_lossy(&原始),
+            重試附註
         )
         .into());
     }
@@ -3592,7 +3643,6 @@ pub async fn 寄柬串流(
     適配器.正規化響應(原始)
 }
 static 本機引擎行程: Mutex<Option<tokio::process::Child>> = Mutex::new(None);
-static 本機SFT行程: Mutex<Option<tokio::process::Child>> = Mutex::new(None);
 
 /// 從端點 URL 解析出埠號，例如 `http://127.0.0.1:18080/v1` → `Some(18080)`。
 fn 端點埠號(端點: &str) -> Option<u16> {
@@ -3627,72 +3677,14 @@ async fn 本機引擎已就緒(埠: u16) -> bool {
     .unwrap_or(false)
 }
 
-/// 判斷端點是否指向「本機 SFT 伺服器」—— 主機是 localhost / 127.0.0.1，
-/// 且埠號等於設定值（`config.json` 的 `sft_engine_port`，預設 18090）。
-fn 是本機sft端點(端點: &str) -> bool {
-    let 是本機主機 = 端點.contains("127.0.0.1") || 端點.contains("localhost");
-    if !是本機主機 {
-        return false;
-    }
-    let 埠: u16 = 設定值("", "sft_engine_port", "SFT_ENGINE_PORT", "18090")
-        .parse()
-        .unwrap_or(18090);
-    matches!(端點埠號(端點), Some(p) if p == 埠)
-}
-
-/// 若目前適配器指向本機 SFT 伺服器且尚未啟動，則在 WSL2 背景無黑框喚醒 `qwen_sft_server`
-async fn 確保sft引擎執行中(端點: &str) -> Result<(), String> {
-    let 埠 = 端點埠號(端點).unwrap_or(18090);
-    if 本機引擎已就緒(埠).await {
-        return Ok(());
-    }
-
-    let distro = 設定值("container", "wsl_distro", "PODMAN_WSL_DISTRO", "Ubuntu-22.04");
-    let 執行檔路徑 = 設定值(
-        "",
-        "sft_engine_bin",
-        "SFT_ENGINE_BIN",
-        "~/qwen_sft_server/target/release/qwen_sft_server",
-    );
-
-    // 把埠號透過 SFT_PORT 傳給 WSL 裡的伺服器（Windows 的環境變數不會自動帶進 WSL）
-    let 啟動指令 = format!("SFT_PORT={} {}", 埠, 執行檔路徑);
-    let mut 命令 = tokio::process::Command::new("wsl.exe");
-    命令.args(["-d", &distro, "--", "bash", "-c", &啟動指令])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-
-    #[cfg(target_os = "windows")]
-    {
-        命令.creation_flags(0x08000000);
-    }
-
-    let 子行程 = 命令
-        .spawn()
-        .map_err(|e| format!("無法在 WSL2 啟動 SFT 伺服器：{}", e))?;
-
-    if let Ok(mut 鎖) = 本機SFT行程.lock() {
-        *鎖 = Some(子行程);
-    }
-
-    // 載入 3.1GB bf16 權重 + 合併 LoRA，給 60 秒
-    for _ in 0..200 {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        if 本機引擎已就緒(埠).await {
-            return Ok(());
-        }
-    }
-
-    Err(format!("WSL2 SFT 伺服器啟動逾時（60 秒內未監聽 {} 埠）", 埠))
-}
-
-/// 若目前適配器指向本機引擎且尚未啟動，則在 WSL2 背景無黑框喚醒 `ling_server`
-/// （若指向 SFT 伺服器，則改為喚醒 `qwen_sft_server`）
+/// 若目前適配器指向本機引擎且尚未啟動，則在 WSL2 背景無黑框喚醒 `ling_server`。
+///
+/// GUI 對應：`gui.rs` 的背景工作執行緒在收到 `指令::切換後端`、`指令::重載後端`
+/// 並建好新適配器後會呼叫這裡（見 gui.rs 的 `指令::切換後端` / `指令::重載後端` 分支），
+/// 確保使用者選到本機引擎時模型已經在跑，而不是等到送出第一則訊息才開始載入。
+/// CLI 對應：`main.rs` 命令列模式的「後端／供應商」指令分支（同樣在切換後呼叫）。
+/// 另外 `寄柬串流` 每次送出前也會呼叫一次（處理 WSL 中途重啟導致引擎消失的情況）。
 pub async fn 確保本機引擎執行中(適配器: &dyn 後端適配器) -> Result<(), String> {
-    if 是本機sft端點(適配器.端點()) {
-        return 確保sft引擎執行中(適配器.端點()).await;
-    }
     if !是本機自研端點(適配器.端點()) {
         return Ok(());
     }
@@ -3742,7 +3734,10 @@ pub async fn 確保本機引擎執行中(適配器: &dyn 後端適配器) -> Res
     Err(format!("WSL2 本機推論引擎啟動逾時（60 秒內未監聽 {} 埠）", 埠))
 }
 
-/// 關閉「馭笈」時呼叫：終止背景推論引擎並釋放 RTX 3050 顯存
+/// 關閉「馭笈」時呼叫：終止背景推論引擎並釋放 RTX 3050 顯存。
+///
+/// GUI 對應：`main.rs` 的 `main()` 在 `gui::啟動()` 返回（也就是使用者關掉視窗）之後呼叫，
+/// 所以 GUI 關窗時會走到這裡；CLI 則是在「跑路／滾木」離開迴圈後由 `main()` 呼叫。
 pub fn 關閉本機引擎() {
     let 曾經啟動 = 本機引擎行程
         .lock()
@@ -3753,28 +3748,17 @@ pub fn 關閉本機引擎() {
         })
         .is_some();
 
-    let sft曾經啟動 = 本機SFT行程
-        .lock()
-        .ok()
-        .and_then(|mut 鎖| 鎖.take())
-        .map(|mut 子行程| {
-            let _ = 子行程.start_kill();
-        })
-        .is_some();
-
     // 同步通知 WSL2 內部結束殘留的推論進程，確保 6GB VRAM 徹底歸零
-    if 曾經啟動 || sft曾經啟動 {
+    if 曾經啟動 {
         let distro = 設定值("container", "wsl_distro", "PODMAN_WSL_DISTRO", "Ubuntu-22.04");
-        for 名稱 in ["ling_server", "qwen_sft_server"] {
-            let mut 清理 = std::process::Command::new("wsl.exe");
-            清理.args(["-d", &distro, "--", "pkill", "-f", 名稱]);
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                清理.creation_flags(0x08000000);
-            }
-            let _ = 清理.output();
+        let mut 清理 = std::process::Command::new("wsl.exe");
+        清理.args(["-d", &distro, "--", "pkill", "-f", "ling_server"]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            清理.creation_flags(0x08000000);
         }
+        let _ = 清理.output();
     }
 }
 
@@ -4273,6 +4257,25 @@ mod 測試 {
         assert!(是上下文過長("HTTP 400：the input length exceeds the context length"));
         assert!(是上下文過長("context_length_exceeded"));
         assert!(!是上下文過長("HTTP 401 Unauthorized"));
+    }
+
+    #[test]
+    fn 限流判斷與等待秒數解析() {
+        // 馭笈自己附上的 Retry-After 標註
+        assert!(是限流("[Coarena] HTTP 429：{...}\n[Retry-After: 44 秒]"));
+        assert_eq!(
+            限流等待秒數("[Coarena] HTTP 429：{...}\n[Retry-After: 44 秒]"),
+            Some(44)
+        );
+        // Coarena 這種把秒數寫在 body 的格式
+        assert_eq!(
+            限流等待秒數("HTTP 429：Please try again in 17s. Limit: 10."),
+            Some(17)
+        );
+        // 沒有標註就回 None，讓上層自己用預設退避
+        assert_eq!(限流等待秒數("HTTP 429：{}"), None);
+        assert!(!是限流("HTTP 400：invalid request"));
+        assert!(!是限流("HTTP 500：internal error"));
     }
 
     #[test]

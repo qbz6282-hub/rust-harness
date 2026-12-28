@@ -60,7 +60,7 @@
 
 1. 到 [Releases](https://github.com/qbz6282-hub/rust-harness/releases) 下載：
    - `coding_tools-vX.Y.Z-windows-x64.zip`（**一般版**，3 MB）
-   - `coding_tools-vX.Y.Z-windows-x64-full.zip`（**完整版**，65 MB，含可攜 Git Bash 與 arduino-cli）
+   - `coding_tools-vX.Y.Z-windows-x64-full.zip`（**完整版**，66 MB，含可攜 Git Bash 與 arduino-cli）
 2. 解壓到任意資料夾
 3. 打開 `config.json` 填入 `api_key`（或把 `backend` 設成 `generic:ollama` 用本機 Ollama），雙擊 `coding_tools.exe`
 
@@ -77,6 +77,8 @@
 - **自我驗證**：系統提示詞要求模型在寫完／改完程式後主動執行並觀察終端錯誤，有錯自己修（GUI 與 CLI 都帶）
 - **匯出報告**：含本輪提示次數、累計提示次數、重置紀錄（清空對話不歸零）
 - **超窗自動降預算重試**：後端回「超過上下文窗口」類錯誤時，自動把 `context_budget_chars` 砍半重送（最多 4 次、下限 400 字元）
+- **429 限流自動退避重試**：遇到 HTTP 429 會照回應的 `Retry-After`（或 body 裡的秒數）等一下再重送，最多 2 次，GUI／CLI 都有；等待期間按「機關停擺」可立即取消
+- **右側錯誤面板**：系統／請求錯誤不再塞進聊天記錄，改收進右上角「⚠ N」小圖標；點開右側面板可看時間、摘要與後端原始錯誤內容，支援複製與清空
 - **內嵌工具呼叫補解析**：模型把 `<tool_call>` 寫成正文但後端沒解析出來（常見於 3B 本地模型）時，馭笈會自己解析（支援 JSON 與 XML 格式）並執行
 - **CLI 也有狀態雜湊偵測**：同一工具同參數或同一段錯誤重複兩次就中斷並切提示模式（GUI／CLI 共用 `adapter::狀態追蹤`）
 - **MCP 客戶端**：讀 `config.json` 的 `mcp_servers` 啟動任意 MCP 伺服器（stdio 傳輸），工具自動以 `mcp__<伺服器>__<工具>` 併入清單；自製約 350 行、不依賴官方 SDK，二進位幾乎不增體積
@@ -165,8 +167,8 @@ cp config.example.json config.json   # 填入 API 金鑰
 
 | 檔案                                           | 內容                                                              | 解壓後    | 適合誰                        |
 | -------------------------------------------- | ----------------------------------------------------------------- | ------ | -------------------------- |
-| `coding_tools-vX.Y.Z-windows-x64.zip`（一般版）  | exe + `config.json`                                               | 3.3 MB | 已經有 WSL／Podman／Git Bash 的人 |
-| `coding_tools-vX.Y.Z-windows-x64-full.zip`   | 同上 + `podman\` + `gitbash\` + `tools\arduino-cli.exe`            | 65.5 MB | **什麼都不想裝，解壓就能跑**           |
+| `coding_tools-vX.Y.Z-windows-x64.zip`（一般版）  | exe + `config.json`                                               | 3.6 MB | 已經有 WSL／Podman／Git Bash 的人 |
+| `coding_tools-vX.Y.Z-windows-x64-full.zip`   | 同上 + `podman\` + `gitbash\` + `tools\arduino-cli.exe`            | 66.0 MB | **什麼都不想裝，解壓就能跑**           |
 
 `gitbash\` 是從 Git for Windows 抽出來的最小執行環境（bash + coreutils + msys2 執行庫），已經去掉 git 本體與 ssh，所以只有 32 MB。
 

@@ -58,7 +58,7 @@ Everything runs in one window: the conversation in the middle, each tool call an
 
 1. Download from [Releases](https://github.com/qbz6282-hub/rust-harness/releases):
    - `coding_tools-vX.Y.Z-windows-x64.zip` (**lite**, 3 MB)
-   - `coding_tools-vX.Y.Z-windows-x64-full.zip` (**full**, 65 MB, with portable Git Bash + arduino-cli)
+   - `coding_tools-vX.Y.Z-windows-x64-full.zip` (**full**, 66 MB, with portable Git Bash + arduino-cli)
 2. Unzip anywhere
 3. Open `config.json`, paste your `api_key` (or set `"backend": "generic:ollama"` for a local Ollama), double-click `coding_tools.exe`
 

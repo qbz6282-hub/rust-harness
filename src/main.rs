@@ -524,7 +524,7 @@ async fn 命令列模式() -> 結局<()> {
                         目前供應商 = 名.to_string();
                         adapter::設值("", "backend", &adapter::後端設定值(後端種類::通用, 名));
                         適配器 = 新;
-                        // 選到本機引擎（ling3.0-tiny / qwen_sft）時才在背景喚醒它
+                        // 選到本機引擎（ling3.0-tiny）時才在背景喚醒它
                         if let Err(e) = adapter::確保本機引擎執行中(&*適配器).await {
                             eprintln!("[警告] {}", e);
                         }
@@ -553,7 +553,7 @@ async fn 命令列模式() -> 結局<()> {
                         Ok(新適配器) => {
                             adapter::設值("", "backend", &adapter::後端設定值(種類, &用供應商));
                             適配器 = 新適配器;
-                            // 選到本機引擎（ling3.0-tiny / qwen_sft）時才在背景喚醒它
+                            // 選到本機引擎（ling3.0-tiny）時才在背景喚醒它
                             if let Err(e) = adapter::確保本機引擎執行中(&*適配器).await {
                                 eprintln!("[警告] {}", e);
                             }
@@ -702,6 +702,7 @@ async fn 命令列模式() -> 結局<()> {
                         .unwrap_or(24_000);
                 let mut 預算 = 基礎預算;
                 let mut 重試次數 = 0;
+                let mut 限流重試次數 = 0;
                 let (結果, 串流狀態) = loop {
                     let mut 請求訊息 = 上下文.clone();
                     let 丟棄 = 裁剪訊息(&mut 請求訊息, 預算);
@@ -752,6 +753,19 @@ async fn 命令列模式() -> 結局<()> {
                             重試次數 += 1;
                             預算 = (預算 / 2).max(400);
                             println!("[上下文] 超過模型窗口，自動降預算重試（新預算 {} 字元）", 預算);
+                        }
+                        // 429 限流：照 Retry-After 等一下再試（最多 2 次）
+                        Err(e) if adapter::是限流(&e.to_string()) && 限流重試次數 < 2 => {
+                            限流重試次數 += 1;
+                            let 全文 = e.to_string();
+                            let 等 = adapter::限流等待秒數(&全文)
+                                .unwrap_or(if 限流重試次數 == 1 { 2 } else { 5 })
+                                .clamp(1, 60);
+                            println!(
+                                "[系統] 後端限流（HTTP 429），{} 秒後自動重試（第 {}/2 次）",
+                                等, 限流重試次數
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(等)).await;
                         }
                         Err(e) => break (Err(e), 狀態),
                     }

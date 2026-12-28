@@ -29,7 +29,7 @@
     "search_url": "https://api.deepseek.com/v1/tools",
     "tools": "on"
   },
-  "evidence_path": "C:/智能體工作專區/很善",
+  "evidence_path": "%USERPROFILE%/coding_tools_workspace",
   "persist_sessions": true,
   "providers": {
     "groq": {
@@ -87,11 +87,11 @@
     }
   },
   "search_provider": "auto",
-  "teaching_mode": "hint",
-  "thinking": "off",
   "thinking_off_value": "none",
   "thinking_on_value": "high",
   "thinking_param": "reasoning_effort",
   "timeout_secs": 500,
-  "tools": "auto"
+  "tools": "auto",
+  "教師模式": "hint",
+  "是否思考": "off"
 }

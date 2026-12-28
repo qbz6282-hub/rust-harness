@@ -452,6 +452,16 @@ enum 回報 {
     請求確認(String, String, Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>),
     /// 串流片段：模型邊生成邊送來的增量
     串流片段(adapter::串流事件),
+    /// 系統或請求錯誤（摘要, 詳情）：不進聊天記錄，改收進右側錯誤面板
+    錯誤(String, String),
+}
+
+/// 右側錯誤面板的一筆紀錄。詳情（含後端原始 body）點開才顯示。
+#[derive(Clone)]
+struct 錯誤項目 {
+    時間: String,
+    摘要: String,
+    詳情: String,
 }
 
 /// 串流正在往哪一種行上追加（用來決定要不要另起一行）
@@ -465,6 +475,35 @@ fn 推送(送: &Sender<回報>, 上下文: &egui::Context, 訊息: 回報) {
     let _ = 送.send(訊息);
     // 背景執行緒不能直接改畫面，只能「請求下一幀重繪」
     上下文.request_repaint();
+}
+
+/// 把錯誤送進右側錯誤面板：聊天區只留正常對話，錯誤不再刷屏。
+fn 推送錯誤(
+    送: &Sender<回報>,
+    上下文: &egui::Context,
+    摘要: impl Into<String>,
+    詳情: impl Into<String>,
+) {
+    推送(送, 上下文, 回報::錯誤(摘要.into(), 詳情.into()));
+}
+
+/// 從請求錯誤的全文裡抓出「請求失敗 · HTTP 429（限流）」這種短摘要，給錯誤列表用。
+fn 錯誤摘要(詳情: &str) -> String {
+    for (碼, 註) in [
+        ("HTTP 429", "限流／額度"),
+        ("HTTP 400", "請求格式"),
+        ("HTTP 401", "金鑰錯誤"),
+        ("HTTP 403", "權限不足"),
+        ("HTTP 404", "找不到"),
+        ("HTTP 500", "伺服器錯誤"),
+        ("HTTP 502", "閘道錯誤"),
+        ("HTTP 503", "服務不可用"),
+    ] {
+        if 詳情.contains(碼) {
+            return format!("請求失敗 · {}（{}）", 碼, 註);
+        }
+    }
+    "請求失敗".to_string()
 }
 
 fn 狀態文字(適配器: &dyn 後端適配器) -> String {
@@ -1056,14 +1095,14 @@ fn 組裝系統提示詞(
 
 /// 提示次數達到這個數字後，模型可以給完整解法（但必須標記）。
 /// 改這裡，`提示進度` 與按鈕 hover 文字會一起變。
-const 提示門檻: usize = 4;
+const 提示程度: usize = 4;
 
 /// 提示進度：讓模型知道學生已經用了幾次提示，決定要不要鬆手。
 ///
-/// 門檻之前仍要引導；達到 `提示門檻` 之後允許給完整解法，
+/// 門檻之前仍要引導；達到 `提示程度` 之後允許給完整解法，
 /// 但必須留下「【已提供完整解法】」的標記，老師才看得出這題是誰解的。
 fn 提示進度(次數: usize) -> String {
-    if 次數 >= 提示門檻 {
+    if 次數 >= 提示程度 {
         format!(
             "\n\n【提示進度】學生已經用了 {} 次提示，明顯卡住。這次可以給出完整解法，\
              但必須在結尾單獨一行標註「【已提供完整解法】」，讓老師看得出來。",
@@ -1084,7 +1123,7 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
             let rt = match tokio::runtime::Runtime::new() {
                 Ok(r) => r,
                 Err(e) => {
-                    推送(&回報送, &上下文, 回報::一行(format!("[錯誤] 無法建立 tokio runtime：{}", e)));
+                    推送錯誤(&回報送, &上下文, "無法建立 tokio runtime", e.to_string());
                     return;
                 }
             };
@@ -1094,7 +1133,7 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
             let mut 適配器 = match adapter::建立適配器(初始後端, &初始供應商) {
                 Ok(a) => a,
                 Err(e) => {
-                    推送(&回報送, &上下文, 回報::一行(format!("[錯誤] 無法建立適配器：{}", e)));
+                    推送錯誤(&回報送, &上下文, "無法建立適配器", e.to_string());
                     return;
                 }
             };
@@ -1102,7 +1141,7 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
                 .unwrap_or_else(|| (vec![會話::新("預設會話")], 0));
             let 已恢復 = !會話集.is_empty() && 會話集.iter().any(|s| !s.訊息.is_empty() || !s.談資.is_empty());
             let mut 系統提示詞 = String::new();
-            // 不在啟動時喚醒本機引擎（ling_server / qwen_sft_server）：
+            // 不在啟動時喚醒本機引擎（ling_server）：
             // 等使用者真的切換到那個供應商（見 指令::切換後端）或第一次送出訊息（見 adapter::寄柬）時才啟動。
 
             // 啟動時的能力探測也是異步，但在這裡用 block_on 完全沒問題，因為這條執行緒本來就專門負責等待，不是畫圖的主執行緒。
@@ -1219,6 +1258,7 @@ async fn 處理指令(
                 let 初始預算 = if 模型管上下文() { 基礎預算 * 4 } else { 基礎預算 };
                 let mut 預算 = 初始預算;
                 let mut 重試次數 = 0;
+                let mut 限流重試次數 = 0;
                 let (緩衝結果, 串流了內容, 串流了推理) = loop {
                     // 每次迴圈都重新從最新「上下文」組裝請求，模型才看得到上一步的工具結果
                     let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
@@ -1273,6 +1313,26 @@ async fn 處理指令(
                                 )),
                             );
                         }
+                        // 429 限流：照 Retry-After 等一下再試（最多 2 次），別讓寫程式寫到一半直接中斷
+                        Err(e) if adapter::是限流(&e.to_string()) && 限流重試次數 < 2 && !adapter::已停止() => {
+                            限流重試次數 += 1;
+                            let 全文 = e.to_string();
+                            let 等 = adapter::限流等待秒數(&全文)
+                                .unwrap_or(if 限流重試次數 == 1 { 2 } else { 5 })
+                                .clamp(1, 60);
+                            推送(
+                                回報送,
+                                ctx,
+                                回報::一行(format!(
+                                    "[系統] 後端限流（HTTP 429），{} 秒後自動重試（第 {}/2 次）",
+                                    等, 限流重試次數
+                                )),
+                            );
+                            // 用 等或停止 包住 sleep：等待期間按「機關停擺」也能馬上醒來
+                            if adapter::等或停止(tokio::time::sleep(std::time::Duration::from_secs(等))).await.is_none() {
+                                break (Err(e), false, false);
+                            }
+                        }
                         Err(e) => break (Err(e), false, false),
                     }
                 };
@@ -1282,7 +1342,8 @@ async fn 處理指令(
                         if adapter::已停止() {
                             推送(回報送, ctx, 回報::一行("[系統] 已停止（機關停擺）".into()));
                         } else {
-                            推送(回報送, ctx, 回報::一行(format!("[錯誤] 請求失敗：{}", e)));
+                            let 全文 = e.to_string();
+                            推送錯誤(回報送, ctx, 錯誤摘要(&全文), 全文);
                         }
                         break;
                     }
@@ -1301,14 +1362,15 @@ async fn 處理指令(
                 let 響應: 對話響應 = match serde_json::from_slice(&緩衝字段) {
                     Ok(r) => r,
                     Err(e) => {
-                        推送(
+                        推送錯誤(
                             回報送,
                             ctx,
-                            回報::一行(format!(
-                                "[解析錯誤] {}；原始回傳：{}",
+                            "回應解析失敗",
+                            format!(
+                                "{}；原始回傳：{}",
                                 e,
                                 String::from_utf8_lossy(&緩衝字段)
-                            )),
+                            ),
                         );
                         break;
                     }
@@ -1513,7 +1575,7 @@ async fn 處理指令(
                 );
                 推送(回報送, ctx, 回報::狀態(狀態文字(&**適配器)));
             }
-            Err(e) => 推送(回報送, ctx, 回報::一行(format!("[錯誤] {}", e))),
+            Err(e) => 推送錯誤(回報送, ctx, "切換後端失敗", e.to_string()),
         },
 
         指令::重載後端(種類, 供應商) => match adapter::建立適配器(種類, &供應商) {
@@ -1525,11 +1587,7 @@ async fn 處理指令(
                 adapter::預備工具能力(用戶, &mut **適配器).await;
                 推送(回報送, ctx, 回報::狀態(狀態文字(&**適配器)));
             }
-            Err(e) => 推送(
-                回報送,
-                ctx,
-                回報::一行(format!("[錯誤] 重新載入後端失敗：{}", e)),
-            ),
+            Err(e) => 推送錯誤(回報送, ctx, "重新載入後端失敗", e.to_string()),
         },
 
         指令::重載MCP => {
@@ -1649,7 +1707,7 @@ async fn 處理指令(
                     推送(回報送, ctx, 回報::一行(format!("[搜索] {}：\n{}", 查詢, 文)));
                 }
                 Err(e) => {
-                    推送(回報送, ctx, 回報::一行(format!("[搜索失敗] {}", e)));
+                    推送錯誤(回報送, ctx, "搜索失敗", e.to_string());
                 }
             }
         }
@@ -1697,7 +1755,7 @@ async fn 處理指令(
                     ctx,
                     回報::一行(format!("[系統] 紀錄已匯出：{}", 檔名.display())),
                 ),
-                Err(e) => 推送(回報送, ctx, 回報::一行(format!("[錯誤] 匯出失敗：{}", e))),
+                Err(e) => 推送錯誤(回報送, ctx, "匯出失敗", e.to_string()),
             }
         }
     }
@@ -1772,6 +1830,12 @@ pub struct GuiApp {
     回報收: Receiver<回報>,
     /// 上次檢查 config.json 是否有外部修改的時間（熱重載節流用）
     上次設定檢查: std::time::Instant,
+    /// 錯誤紀錄（右側錯誤面板）：不混進聊天記錄
+    錯誤清單: Vec<錯誤項目>,
+    /// 右側錯誤面板是否打開（由右上角小圖標切換）
+    顯示錯誤面板: bool,
+    /// 目前展開詳情的是哪一筆錯誤
+    展開錯誤: Option<usize>,
 }
 
 impl GuiApp {
@@ -1837,6 +1901,9 @@ impl GuiApp {
             指令送,
             回報收,
             上次設定檢查: std::time::Instant::now(),
+            錯誤清單: Vec::new(),
+            顯示錯誤面板: false,
+            展開錯誤: None,
         }
     }
 
@@ -2070,6 +2137,22 @@ impl GuiApp {
                 回報::請求確認(描述, 原因, 握把) => {
                     self.待確認 = Some((描述, 原因, 握把));
                 }
+                回報::錯誤(摘要, 詳情) => {
+                    self.串流中 = None;
+                    self.錯誤清單.push(錯誤項目 {
+                        時間: adapter::時間字串(),
+                        摘要,
+                        詳情,
+                    });
+                    // 只留最近 100 筆，避免長時間使用一直長大
+                    if self.錯誤清單.len() > 100 {
+                        let 多 = self.錯誤清單.len() - 100;
+                        self.錯誤清單.drain(..多);
+                        if let Some(序) = self.展開錯誤.as_mut() {
+                            *序 = 序.saturating_sub(多);
+                        }
+                    }
+                }
             }
         }
     }
@@ -2111,8 +2194,7 @@ impl GuiApp {
 }
 
 impl eframe::App for GuiApp {
-    /// update為兩階段：
-    /// logic只處理資料（收 channel、讀輸入事件）。
+    /// update為兩階段：logic只處理資料（收 channel、讀輸入事件）。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.收取回報();
         // config.json 熱重載：每 300ms 比對一次修改時間，外部改檔立即同步
@@ -2271,7 +2353,7 @@ impl eframe::App for GuiApp {
                         }
                     });
                 if self.選定教學 != 原教學 {
-                    adapter::設值("", "teaching_mode", self.選定教學.鍵());
+                    adapter::設值("", "教師模式", self.選定教學.鍵());
                 }
 
                 ui.separator();
@@ -2287,7 +2369,7 @@ impl eframe::App for GuiApp {
                         }
                     });
                 if self.選定思考 != 原思考 {
-                    adapter::設值("", "thinking", self.選定思考.鍵());
+                    adapter::設值("", "是否思考", self.選定思考.鍵());
                 }
                 let 原顯示思考 = self.顯示思考;
                 ui.checkbox(&mut self.顯示思考, "顯示")
@@ -2321,7 +2403,7 @@ impl eframe::App for GuiApp {
                     .width(65.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.用podman, true, "Podman");
-                        ui.selectable_value(&mut self.用podman, false, "無（本機）");
+                        ui.selectable_value(&mut self.用podman, false, "無沙箱（本機）");
                     });
                 if self.用podman != 原podman {
                     adapter::設環境(self.用wsl, self.用podman);
@@ -2336,7 +2418,7 @@ impl eframe::App for GuiApp {
                 };
                 if ui
                     .button(format!("工作目錄：{}", 顯示))
-                    .on_hover_text(format!("容器內 /app 對應本機 {}\n點擊可切換磁碟與任意子目錄", 目前目錄))
+                    .on_hover_text(format!("容器內的/app，對應本機 {}\n點擊可切換磁碟與任意子目錄", 目前目錄))
                     .clicked()
                 {
                     self.瀏覽路徑 = 目前目錄;
@@ -2354,7 +2436,7 @@ impl eframe::App for GuiApp {
                     if 鈕
                         .on_hover_text(format!(
                             "已用 {} 次。第 {} 次之後模型可以給完整解法，但會標記「已提供完整解法」",
-                            self.提示次數, 提示門檻
+                            self.提示次數, 提示程度
                         ))
                         .clicked()
                     {
@@ -2376,7 +2458,7 @@ impl eframe::App for GuiApp {
                 }
                 if ui
                     .button("匯出紀錄")
-                    .on_hover_text("把這場對話導成 Markdown，存到工作目錄的「紀錄」資料夾")
+                    .on_hover_text("把這場對話導成Markdown，存到工作目錄的「紀錄」資料夾")
                     .clicked()
                 {
                     let _ = self.指令送.send(指令::匯出紀錄);
@@ -2397,8 +2479,7 @@ impl eframe::App for GuiApp {
                 if ui
                     .button("外觀")
                     .on_hover_text("背景／文字／強調色與陰影")
-                    .clicked()
-                {
+                    .clicked(){
                     self.顯示外觀窗 = !self.顯示外觀窗;
                 }
                 if ui.add_enabled(!self.忙碌, egui::Button::new("清空對話")).clicked() {
@@ -2406,8 +2487,8 @@ impl eframe::App for GuiApp {
                     let _ = self.指令送.send(指令::清空);
                 }
 
-                // 三個監控按鈕推到工具列右上方
-                let 間距 = (ui.available_width() - 230.0).max(0.0);
+                // 三個監控按鈕 + 錯誤圖標推到工具列右上方
+                let 間距 = (ui.available_width() - 300.0).max(0.0);
                 ui.add_space(間距);
                 if ui.button("記憶體").clicked() {
                     self.監控頁 = 0;
@@ -2421,9 +2502,87 @@ impl eframe::App for GuiApp {
                     self.監控頁 = 2;
                     self.顯示監控窗 = true;
                 }
+                // 錯誤小圖標：只有出現過錯誤才顯示，數字是未讀筆數，點一下開右側面板
+                if !self.錯誤清單.is_empty() {
+                    let 顏色 = egui::Color32::from_rgb(255, 96, 96);
+                    let 鈕 = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(format!("⚠ {}", self.錯誤清單.len()))
+                                    .color(顏色)
+                                    .strong(),
+                            )
+                            .small(),
+                        )
+                        .on_hover_text("系統／請求錯誤紀錄，點一下看詳情");
+                    if 鈕.clicked() {
+                        self.顯示錯誤面板 = !self.顯示錯誤面板;
+                    }
+                }
             });
             ui.label(egui::RichText::new(&self.狀態列).small().weak());
         });
+
+        // 右側錯誤面板：只有點右上角小圖標才會打開；錯誤不再混進聊天區
+        if self.顯示錯誤面板 {
+            let mut 要清空 = false;
+            let mut 要關閉 = false;
+            egui::Panel::right("錯誤面板")
+                .default_size(360.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("錯誤紀錄（{}）", self.錯誤清單.len()))
+                                .strong(),
+                        );
+                        if ui
+                            .add_enabled(!self.錯誤清單.is_empty(), egui::Button::new("清空").small())
+                            .clicked()
+                        {
+                            要清空 = true;
+                        }
+                        if ui.button("關閉").clicked() {
+                            要關閉 = true;
+                        }
+                    });
+                    ui.separator();
+                    if self.錯誤清單.is_empty() {
+                        ui.label(egui::RichText::new("目前沒有錯誤").weak());
+                    }
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for 序 in (0..self.錯誤清單.len()).rev() {
+                            let 項 = self.錯誤清單[序].clone();
+                            let 展開 = self.展開錯誤 == Some(序);
+                            let 標題 = format!("{}  {}", 項.時間, 項.摘要);
+                            if ui.selectable_label(展開, 標題).clicked() {
+                                self.展開錯誤 = if 展開 { None } else { Some(序) };
+                            }
+                            if 展開 {
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("複製詳情").clicked() {
+                                        ui.ctx().copy_text(項.詳情.clone());
+                                    }
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&項.詳情).monospace().small(),
+                                    )
+                                    .selectable(true)
+                                    .wrap(),
+                                );
+                            }
+                            ui.separator();
+                        }
+                    });
+                });
+            if 要清空 {
+                self.錯誤清單.clear();
+                self.展開錯誤 = None;
+            }
+            if 要關閉 {
+                self.顯示錯誤面板 = false;
+            }
+        }
 
         egui::Window::new("系統提示詞")
             .open(&mut self.顯示系統提示詞)
