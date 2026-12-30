@@ -316,6 +316,14 @@ pub fn 設定值(節點: &str, 鍵: &str, 環境鍵: &str, 預設: &str) -> Stri
     }
 }
 
+/// 上下文模式是否為「歷史變數」：context_mode = "vars"。
+/// 舊輪次會存成具名變數，模型只看變數表，需要時呼叫 read_var 展開。
+pub fn 變數模式() -> bool {
+    設定值("", "context_mode", "CONTEXT_MODE", "auto")
+        .trim()
+        .eq_ignore_ascii_case("vars")
+}
+
 pub fn 設定布林(節點: &str, 鍵: &str, 環境鍵: &str, 預設: bool) -> bool {
     let 預設值 = if 預設 { "1" } else { "0" };
     matches!(
@@ -326,96 +334,54 @@ pub fn 設定布林(節點: &str, 鍵: &str, 環境鍵: &str, 預設: bool) -> b
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum 後端種類 {
-    /// 專屬協議，另有服務端工具（web_search / read_url）
-    DeepSeek,
-    Coarena,
-    /// 通用 OpenAI 相容後端：只要 config 的 providers 提供 base_url + api_key + model。
-    /// OpenRouter、Ollama、LM Studio 都走這條（它們的 /v1 都是相容格式）。
-    通用,
-}
-
-impl 後端種類 {
-    /*pub fn 給與(self)->&'static str{
-match self{
-            後端種類::OpenRouter=>"OpenRouter",
-            後端種類::Ollama=>"Ollama",
-            後端種類::LMStudio=>"LMStudio",
-            後端種類::DeepSeek=>"DeepSeek",
-            後端種類::Coarena=>"Coarena",
-            後端種類::通用=>"通用",
-        }
-    }*/
-    pub fn 解析(名: &str) -> Option<Self> {
-        match 名.trim().to_ascii_lowercase().as_str() {
-            "deepseek" | "ds" | "深度求索" | "深度探索" => Some(Self::DeepSeek),
-            "coarena" | "co" | "競技場" => Some(Self::Coarena),
-            // 舊版的獨立後端名稱保留著，一律導到通用（實際供應商由 generic_provider 決定）
-            "generic" | "通用" | "自訂" | "openrouter" | "or" | "雲端" | "ollama" | "ol"
-            | "羊駝" | "lmstudio" | "lm-studio" | "lms" | "lm" => Some(Self::通用),
-            _ => None,
-        }
-    }
-
-    /// 舊版獨立後端名稱 → providers 的鍵。用來把 `後端 ollama` 這種舊用法
-    /// 轉成「通用 + providers.ollama」，設定與指令都不會斷。
-    pub fn 舊名轉供應商(名: &str) -> Option<&'static str> {
-        match 名.trim().to_ascii_lowercase().as_str() {
-            "openrouter" | "or" | "雲端" => Some("openrouter"),
-            "ollama" | "ol" | "羊駝" => Some("ollama"),
-            "lmstudio" | "lm-studio" | "lms" | "lm" => Some("lmstudio"),
-            _ => None,
-        }
-    }
-
-    pub fn 選單() -> &'static str {
-        "deepseek | coarena | generic:<供應商>"
-    }
-
-    pub fn 鍵(self) -> &'static str {
-        match self {
-            Self::DeepSeek => "deepseek",
-            Self::Coarena => "coarena",
-            Self::通用 => "generic",
-        }
+/// 舊版獨立後端名稱／別名 → providers 的鍵。現在所有後端都走通用後端，
+/// 這些舊名字只在解析 config 的 `backend` 與命令列參數時做別名對照。
+pub fn 舊名轉供應商(名: &str) -> Option<&'static str> {
+    match 名.trim().to_ascii_lowercase().as_str() {
+        "deepseek" | "ds" | "深度求索" | "深度探索" => Some("deepseek"),
+        "coarena" | "co" | "競技場" => Some("coarena"),
+        "openrouter" | "or" | "雲端" => Some("openrouter"),
+        "ollama" | "ol" | "羊駝" => Some("ollama"),
+        "lmstudio" | "lm-studio" | "lms" | "lm" => Some("lmstudio"),
+        _ => None,
     }
 }
 
-/// 把 `backend` 設定的字串解析成（後端種類, 通用供應商鍵）。
+/// 把 `backend` 設定的字串解析成供應商鍵（providers 的 key）。
 ///
-/// 新格式：`deepseek`｜`coarena`｜`generic:<供應商>`；
-/// 也接受舊寫法 `generic`（供應商為空，交由呼叫端沿用上次的）與舊名 `ollama` 等。
-pub fn 解析後端設定(字: &str) -> Option<(後端種類, String)> {
+/// 格式：`generic:<供應商>`；也接受舊寫法 `generic`（空字串，交由呼叫端沿用上次的）
+/// 與舊名 `deepseek`、`coarena`、`ollama` 等（全部導到對應的 providers 鍵）。
+pub fn 解析後端設定(字: &str) -> Option<String> {
     let 字 = 字.trim();
     if 字.is_empty() {
         return None;
     }
     if let Some(鍵) = 字.strip_prefix("generic:") {
-        return Some((後端種類::通用, 鍵.trim().to_string()));
+        return Some(鍵.trim().to_string());
     }
-    if let Some(鍵) = 後端種類::舊名轉供應商(字) {
-        return Some((後端種類::通用, 鍵.to_string()));
+    if let Some(鍵) = 舊名轉供應商(字) {
+        return Some(鍵.to_string());
     }
-    後端種類::解析(字).map(|種類| (種類, String::new()))
+    if matches!(字.to_ascii_lowercase().as_str(), "generic" | "通用" | "自訂") {
+        return Some(String::new());
+    }
+    None
 }
 
-/// 目前 config.json 裡選的後端（不看命令列參數），給 GUI 熱重載用
-pub fn 目前後端選擇() -> (後端種類, String) {
+/// 目前 config.json 裡選的供應商鍵（不看命令列參數），給 GUI 熱重載用
+pub fn 目前後端選擇() -> String {
     let 字 = 設定值("", "backend", "AI_BACKEND", "generic");
-    match 解析後端設定(&字) {
-        Some((種類, 供應商)) => (種類, 供應商),
-        None => (後端種類::通用, String::new()),
-    }
+    解析後端設定(&字).unwrap_or_default()
 }
 
-/// 把（後端種類, 供應商）組成要寫進 config 的 `backend` 值
-pub fn 後端設定值(種類: 後端種類, 供應商: &str) -> String {
-    if 種類 == 後端種類::通用 {
-        format!("generic:{}", 供應商.trim())
-    } else {
-        種類.鍵().to_string()
-    }
+/// 把供應商鍵組成要寫進 config 的 `backend` 值
+pub fn 後端設定值(供應商: &str) -> String {
+    format!("generic:{}", 供應商.trim())
+}
+
+/// 後端選單說明字串（CLI 提示用）
+pub fn 後端選單() -> &'static str {
+    "generic:<供應商>（providers 的鍵，例如 ollama、openrouter、deepseek、coarena）"
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -599,7 +565,15 @@ fn 思考值(字: &str) -> Value {
     }
 }
 
-/// 依後端種類注入思考參數。
+/// 思考參數的風格：多數 OpenAI 相容供應商吃自訂欄位（例如 Ollama 的 reasoning_effort）；
+/// DeepSeek 官方要 `thinking: {"type": "enabled"|"disabled"}`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum 思考風格 {
+    通用,
+    深度求索,
+}
+
+/// 依思考風格注入思考參數。
 ///
 /// DeepSeek 官方格式是 `thinking: {"type": "enabled"|"disabled"}`；
 /// 其他 OpenAI 相容後端用可設定的欄位與開／關值：
@@ -608,14 +582,14 @@ fn 思考值(字: &str) -> Value {
 ///
 /// 例：Ollama 用 `"thinking_param": "reasoning_effort"`、
 /// `"thinking_on_value": "high"`、`"thinking_off_value": "none"`。
-fn 注入思考參數(體: Vec<u8>, 種類: 後端種類) -> 結局<Vec<u8>> {
-    注入思考參數帶(體, 種類, 思考模式現值())
+fn 注入思考參數(體: Vec<u8>, 風格: 思考風格) -> 結局<Vec<u8>> {
+    注入思考參數帶(體, 風格, 思考模式現值())
 }
 
-fn 注入思考參數帶(體: Vec<u8>, 種類: 後端種類, 模式: 思考模式) -> 結局<Vec<u8>> {
+fn 注入思考參數帶(體: Vec<u8>, 風格: 思考風格, 模式: 思考模式) -> 結局<Vec<u8>> {
     注入思考參數自訂(
         體,
-        種類,
+        風格,
         模式,
         &設定值("", "thinking_param", "THINKING_PARAM", "enable_thinking"),
         &設定值("", "thinking_on_value", "THINKING_ON_VALUE", "true"),
@@ -626,7 +600,7 @@ fn 注入思考參數帶(體: Vec<u8>, 種類: 後端種類, 模式: 思考模�
 /// 純函式版（可測，不受本機 config.json 影響）
 fn 注入思考參數自訂(
     體: Vec<u8>,
-    種類: 後端種類,
+    風格: 思考風格,
     模式: 思考模式,
     欄位: &str,
     開值: &str,
@@ -637,11 +611,11 @@ fn 注入思考參數自訂(
     }
     let 開啟 = 模式 == 思考模式::開;
     let mut 根: Value = serde_json::from_slice(&體)?;
-    match 種類 {
-        後端種類::DeepSeek => {
+    match 風格 {
+        思考風格::深度求索 => {
             根["thinking"] = json!({ "type": if 開啟 { "enabled" } else { "disabled" } });
         }
-        _ => {
+        思考風格::通用 => {
             根[欄位.trim()] = 思考值(if 開啟 { 開值 } else { 關值 });
         }
     }
@@ -766,10 +740,16 @@ impl 工具設定 {
 // ====================================================
 
 pub trait 後端適配器 {
-    /// 後端種類（用來决定工具清單）
-    fn 種類(&self) -> 後端種類;
     /// 顯示名稱（通用後端可持有動態名稱，故不綁 'static）
     fn 名稱(&self) -> &str;
+    /// 思考參數風格；只有 DeepSeek 官方要 thinking:{type}，其餘走通用欄位
+    fn 思考風格(&self) -> 思考風格 {
+        思考風格::通用
+    }
+    /// 後端專屬的服務端工具（例如 DeepSeek 的 deepseek_web_search / deepseek_read_url）
+    fn 服務端工具(&self) -> Vec<Value> {
+        Vec::new()
+    }
     /// 線路格式說明
     fn 格式(&self) -> &'static str;
     /// 完整的 chat completions 端點
@@ -1061,15 +1041,15 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (y + if m <= 2 { 1 } else { 0 }, m, d)
 }
 
-/// 依後端產生工具宣告清單。
-/// - Ollama：標準 function 工具，模型回 tool_calls 後由我們自己呼叫
-///   ollama.com 的 web_search / web_fetch（需 ollama.api_key）
-/// - DeepSeek：服務端工具，宣告 type 即可，搜尋與拼接由雲端完成
-/// 工具清單 = 兩條路並存：
-///   1. 由模型依問題自己判斷要填哪組參數（所有後端都有）。
-///   2. 後端專屬：DeepSeek 另有服務端工具（deepseek_web_search / deepseek_read_url），
-///      由雲端自行搜尋並拼接；OpenAI 相容後端不特別加。
-pub fn 建立工具清單(種類: 後端種類) -> Vec<Value> {
+/// 產生工具宣告清單（七個標準 function 工具）。
+/// 後端專屬的服務端工具（例如 DeepSeek 的兩個）由 `後端適配器::服務端工具()` 另外附上。
+pub fn 建立工具清單() -> Vec<Value> {
+    建立工具清單帶(false)
+}
+
+/// 同 `建立工具清單`，但可決定要不要附上「歷史變數」工具（read_var 等）。
+/// 只有 GUI 在 `context_mode = "vars"` 時會帶；CLI 與其他模式維持原本的 7 個工具。
+pub fn 建立工具清單帶(含變數: bool) -> Vec<Value> {
     // 描述要反映「當下」的執行環境與逾時值，否則模型會誤以為一定有容器隔離、
     // 或以為裝好的套件下次還在。這些都是實際踩過的坑。
     let 熔斷秒數 = 設定值("container", "timeout_secs", "CONTAINER_TIMEOUT_SECS", "30");
@@ -1233,115 +1213,91 @@ pub fn 建立工具清單(種類: 後端種類) -> Vec<Value> {
             }
         }),
     ];
-    if 種類 == 後端種類::DeepSeek {
-        工具集.push(json!({"type": "deepseek_web_search"}));
-        工具集.push(json!({"type": "deepseek_read_url"}));
+    if 含變數 {
+        工具集.extend(變數工具清單());
     }
     // 接上 MCP 伺服器提供的工具（名稱已加 mcp__<伺服器>__<工具> 前綴）
     工具集.extend(crate::mcp::工具清單());
     工具集
 }
 
-pub struct DeepSeek {
-    端點: String,
-    模型: String,
-    金鑰: String,
-    工具: 工具設定,
-}
-
-impl 後端適配器 for DeepSeek {
-    fn 種類(&self) -> 後端種類 { 後端種類::DeepSeek }
-    fn 名稱(&self) -> &'static str {
-        "DeepSeek (深度求索)"
-    }
-    fn 格式(&self) -> &'static str {
-        "OpenAI 相容 · 服務端工具"
-    }
-    fn 端點(&self) -> &str {
-        &self.端點
-    }
-    fn 模型(&self) -> &str {
-        &self.模型
-    }
-    fn 改模型(&mut self, 模型: String) {
-        self.模型 = 模型;
-        self.工具.探測結果 = None;
-    }
-    fn 標頭(&self) -> 結局<Vec<(&'static str, String)>> {
-        if self.金鑰.trim().is_empty() {
-            return Err("DeepSeek 尚未設定 API key（config.json 的 deepseek.api_key 或 DEEPSEEK_API_KEY）".into());
-        }
-        Ok(vec![
-            ("Content-Type", "application/json".to_string()),
-            ("Authorization", format!("Bearer {}", self.金鑰)),
-        ])
-    }
-    fn 工具設定(&self) -> &工具設定 {
-        &self.工具
-    }
-    fn 工具設定可變(&mut self) -> &mut 工具設定 {
-        &mut self.工具
-    }
-    fn 能力探測(&self) -> Option<(String, Value)> {
-        // deepseek-flash 支援工具，不必探測
-        None
-    }
-    fn 編碼請求(&self, 請求: &對話請求<'_>) -> 結局<Vec<u8>> {
-        // 深求要求每次請求注入 latest_reminder（當天日期），否則會搜到歷史新聞
-        let mut 請求體 = serde_json::to_value(請求)?;
-        if let Some(訊息陣列) = 請求體.get_mut("messages").and_then(Value::as_array_mut) {
-            訊息陣列.insert(
-                0,
-                json!({"role": "system", "content": format!("latest_reminder: {}", 日期提醒())}),
-            );
-        }
-        Ok(serde_json::to_vec(&請求體)?)
-    }
-}
-
-pub struct Coarena {
-    端點: String,
-    模型: String,
-    金鑰: String,
-    工具: 工具設定,
-}
-
-impl 後端適配器 for Coarena {
-    fn 種類(&self) -> 後端種類 { 後端種類::Coarena }
-    fn 名稱(&self) -> &'static str {
-        "Coarena"
-    }
-    fn 格式(&self) -> &'static str {
-        "OpenAI 相容 · 每日免費額度"
-    }
-    fn 端點(&self) -> &str {
-        &self.端點
-    }
-    fn 模型(&self) -> &str {
-        &self.模型
-    }
-    fn 改模型(&mut self, 模型: String) {
-        self.模型 = 模型;
-        self.工具.探測結果 = None;
-    }
-    fn 標頭(&self) -> 結局<Vec<(&'static str, String)>> {
-        if self.金鑰.trim().is_empty() {
-            return Err("Coarena 尚未設定 API key（config.json 的 coarena.api_key 或 COARENA_API_KEY）".into());
-        }
-        Ok(vec![
-            ("Content-Type", "application/json".to_string()),
-            ("Authorization", format!("Bearer {}", self.金鑰)),
-        ])
-    }
-    fn 工具設定(&self) -> &工具設定 {
-        &self.工具
-    }
-    fn 工具設定可變(&mut self) -> &mut 工具設定 {
-        &mut self.工具
-    }
-    fn 能力探測(&self) -> Option<(String, Value)> {
-        None
-    }
+/// 歷史變數模式的五個工具：模型只看得到變數表，需要時自己展開／改名／釘選。
+fn 變數工具清單() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_var",
+                "description": "展開某個歷史變數的完整內容。舊輪次的對話被存成變數，你只看得到名稱與一行摘要；需要細節時呼叫這個工具，例如使用者問「剛剛那個錯誤訊息是什麼」。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "變數名稱，例如 blink_led 或 設2處地_編譯錯誤" }
+                    },
+                    "required": ["name"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "search_vars",
+                "description": "當變數名稱與摘要看不出內容時，用關鍵字搜尋所有歷史變數的名稱、摘要與內容，回傳符合的變數名稱與片段。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "keyword": { "type": "string", "description": "要找的關鍵字" }
+                    },
+                    "required": ["keyword"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "rename_var",
+                "description": "把一個歷史變數改成更好懂的名稱（例如把 設3處地_對話 改成 arduino_接線）。名稱只用中英文、數字、底線與連字號，重複時系統會自動加後綴。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "old_name": { "type": "string", "description": "原本的變數名稱" },
+                        "new_name": { "type": "string", "description": "新的名稱" }
+                    },
+                    "required": ["old_name", "new_name"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pin_var",
+                "description": "釘選或取消釘選一個歷史變數。釘選的變數內容會一直完整顯示在系統提示詞中，適合重要約束（例如「使用者要求用 Rust」「接線方式」）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "變數名稱" },
+                        "pinned": { "type": "boolean", "description": "true 釘選、false 取消釘選，預設 true" }
+                    },
+                    "required": ["name"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "name_turn",
+                "description": "在回答前替「這一輪對話」命名並寫一行摘要，之後它會以這個名字出現在歷史變數表。不呼叫也沒關係，系統會自動命名成 設{序}處地_{主題}。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "這一輪的變數名稱（中英文、數字、底線、連字號，建議 4~20 字）" },
+                        "summary": { "type": "string", "description": "一行摘要，說明這輪做了什麼（40 字內）" }
+                    },
+                    "required": ["name", "summary"]
+                }
+            }
+        }),
+    ]
 }
 
 /// 優先順序：後端專屬環境變數 -> 全域環境變數 AI_TOOLS
@@ -1379,11 +1335,38 @@ pub struct 通用後端 {
     模型: String,
     金鑰: String,
     工具: 工具設定,
+    /// 是否為 DeepSeek 官方（需要 thinking:{type}、latest_reminder 與兩個服務端工具）
+    深度求索: bool,
 }
 
 impl 後端適配器 for 通用後端 {
-    fn 種類(&self) -> 後端種類 { 後端種類::通用 }
     fn 名稱(&self) -> &str { &self.顯示名 }
+    fn 思考風格(&self) -> 思考風格 {
+        if self.深度求索 { 思考風格::深度求索 } else { 思考風格::通用 }
+    }
+    fn 服務端工具(&self) -> Vec<Value> {
+        if self.深度求索 {
+            vec![
+                json!({"type": "deepseek_web_search"}),
+                json!({"type": "deepseek_read_url"}),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+    fn 編碼請求(&self, 請求: &對話請求<'_>) -> 結局<Vec<u8>> {
+        // DeepSeek 要求每次請求注入 latest_reminder（當天日期），否則會搜到歷史新聞
+        let mut 請求體 = serde_json::to_value(請求)?;
+        if self.深度求索
+            && let Some(訊息陣列) = 請求體.get_mut("messages").and_then(Value::as_array_mut)
+        {
+            訊息陣列.insert(
+                0,
+                json!({"role": "system", "content": format!("latest_reminder: {}", 日期提醒())}),
+            );
+        }
+        Ok(serde_json::to_vec(&請求體)?)
+    }
     fn 格式(&self) -> &'static str { "OpenAI 相容（通用供應商）" }
     fn 端點(&self) -> &str { &self.端點 }
     fn 模型(&self) -> &str { &self.模型 }
@@ -1446,6 +1429,7 @@ pub fn 建立通用後端(供應商: &str) -> 結局<Box<dyn 後端適配器>> {
     if 模型.is_empty() {
         return Err(format!("供應商 '{}' 缺少 model", 供應商).into());
     }
+    let 深度求索 = 供應商.eq_ignore_ascii_case("deepseek") || 基底.contains("api.deepseek.com");
     Ok(Box::new(通用後端 {
         顯示名: 節點.get("name").and_then(Value::as_str).unwrap_or(供應商).to_string(),
         端點: format!("{}/chat/completions", 基底),
@@ -1453,8 +1437,9 @@ pub fn 建立通用後端(供應商: &str) -> 結局<Box<dyn 後端適配器>> {
         金鑰: 讀("api_key"),
         工具: 工具設定::新建(
             讀取策略(&format!("providers.{}", 供應商), "GENERIC_TOOLS"),
-            true,
+            深度求索,
         ),
+        深度求索,
     }))
 }
 
@@ -1495,47 +1480,13 @@ pub fn 通用供應商清單() -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn 建立適配器(種類: 後端種類, 供應商: &str) -> 結局<Box<dyn 後端適配器>> {
-    match 種類 {
-        後端種類::DeepSeek => {
-            let 基底 = 修剪尾斜線(&設定值(
-                "deepseek",
-                "base_url",
-                "DEEPSEEK_BASE_URL",
-                "https://api.deepseek.com/v1",
-            ));
-            Ok(Box::new(DeepSeek {
-                端點: format!("{}/chat/completions", 基底),
-                模型: 設定值("deepseek", "model", "DEEPSEEK_MODEL", "deepseek-flash"),
-                金鑰: 設定值("deepseek", "api_key", "DEEPSEEK_API_KEY", ""),
-                // deepseek-flash 支援服務端工具，保守值給 true
-                工具: 工具設定::新建(讀取策略("deepseek", "DEEPSEEK_TOOLS"), true),
-            }))
-        }
-        後端種類::Coarena => {
-            let 基底 = 修剪尾斜線(&設定值(
-                "coarena",
-                "base_url",
-                "COARENA_BASE_URL",
-                "https://coarena.ai/v1",
-            ));
-            Ok(Box::new(Coarena {
-                端點: format!("{}/chat/completions", 基底),
-                模型: 設定值("coarena", "model", "COARENA_MODEL", "gpt-6-2-astra"),
-                金鑰: 設定值("coarena", "api_key", "COARENA_API_KEY", ""),
-                工具: 工具設定::新建(讀取策略("coarena", "COARENA_TOOLS"), true),
-            }))
-        }
-        後端種類::通用 => {
-            // 供應商由呼叫端（GUI 的選定供應商／CLI 的目前供應商）傳進來，
-            // 不再讀 config 的 generic_provider——來源單一，才不會出現
-            // 「設定寫了 A、實際用的是 B」的不一致。
-            if 供應商.trim().is_empty() {
-                return Err("通用後端未指定供應商（請在 GUI 或 CLI 選擇供應商）".into());
-            }
-            建立通用後端(供應商.trim())
-        }
+pub fn 建立適配器(供應商: &str) -> 結局<Box<dyn 後端適配器>> {
+    // 所有後端都走通用 OpenAI 相容後端；供應商由呼叫端（GUI／CLI）傳進來，
+    // 不再讀 config 的 generic_provider——來源單一，才不會出現設定與實際不一致。
+    if 供應商.trim().is_empty() {
+        return Err("未指定供應商（請在 GUI 或 CLI 選擇供應商）".into());
     }
+    建立通用後端(供應商.trim())
 }
 
 /// 舊版把 openrouter／ollama／lmstudio 當成獨立後端，各自有頂層設定節點。
@@ -1560,6 +1511,8 @@ pub fn 遷移舊後端() {
         ("openrouter", "openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
         ("ollama", "ollama", "Ollama", "http://localhost:11434/v1"),
         ("lmstudio", "lmstudio", "LM Studio", "http://localhost:1234/v1"),
+        ("deepseek", "deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
+        ("coarena", "coarena", "Coarena", "https://coarena.ai/api/v1"),
     ];
     for (舊節點, 鍵, 顯示名, 預設基底) in 對照 {
         let Some(舊) = 設定.get(舊節點).cloned() else {
@@ -1590,7 +1543,7 @@ pub fn 遷移舊後端() {
 
     // backend 還停在舊名字就改寫成 generic:<供應商>
     if let Some(舊名) = 設定.get("backend").and_then(Value::as_str)
-        && let Some(鍵) = 後端種類::舊名轉供應商(舊名) {
+        && let Some(鍵) = 舊名轉供應商(舊名) {
             設定["backend"] = json!(format!("generic:{}", 鍵));
             有變動 = true;
         }
@@ -2050,6 +2003,10 @@ pub async fn 執行工具(用戶: &Client, 名稱: &str, 參數文字: &str, 證
     // update_memory 需要會話狀態，由 GUI 攔截處理；走到這裡代表是 CLI
     if 名稱 == "update_memory" {
         return "[記憶] 這個工具只在 GUI 會話中可用（CLI 沒有會話記憶）".to_string();
+    }
+    // 歷史變數工具同樣需要會話狀態，由 GUI 攔截；CLI 不提供
+    if matches!(名稱, "read_var" | "search_vars" | "rename_var" | "pin_var" | "name_turn") {
+        return "[變數] 這個工具只在 GUI 的變數模式（context_mode = \"vars\"）中可用".to_string();
     }
 
     // MCP 工具走獨立通道：名稱格式是 mcp__<伺服器>__<工具>
@@ -3390,6 +3347,37 @@ struct 串流累加 {
     工具: Vec<Value>,
     結束原因: String,
     用量: Option<Value>,
+    /// 串流中途收到的錯誤事件（OpenRouter 這類閘道會用 HTTP 200 的 SSE 送 error）
+    錯誤: Option<String>,
+}
+
+/// 把 SSE 裡的 error 物件轉成一行人看得懂的字。
+/// OpenRouter 格式：{"error":{"code":502,"message":"Provider returned error","metadata":{"raw":"..."}}}
+fn 格式化串流錯誤(錯: &Value) -> String {
+    if let Some(文字) = 錯.as_str() {
+        return 文字.to_string();
+    }
+    let 訊息 = 錯.get("message").and_then(Value::as_str).unwrap_or("");
+    let 碼 = 錯.get("code").and_then(|c| {
+        c.as_i64()
+            .map(|n| n.to_string())
+            .or_else(|| c.as_str().map(str::to_string))
+    });
+    let 中繼 = 錯
+        .pointer("/metadata/raw")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut 出 = String::new();
+    if let Some(碼) = 碼 {
+        出.push_str(&format!("[{}] ", 碼));
+    }
+    if !訊息.is_empty() {
+        出.push_str(訊息);
+    }
+    if !中繼.is_empty() && 中繼 != 訊息 {
+        出.push_str(&format!("（{}）", 中繼));
+    }
+    if 出.is_empty() { 錯.to_string() } else { 出 }
 }
 
 impl 串流累加 {
@@ -3407,6 +3395,13 @@ impl 串流累加 {
         let Ok(值) = serde_json::from_str::<Value>(資料) else {
             return false;
         };
+        // 有些後端（OpenRouter 免費模型、代理閘道）在 HTTP 200 的 SSE 裡送錯誤事件：
+        //   data: {"error":{"code":502,"message":"Provider returned error"}}
+        // 以前因為沒有 /choices/0 被默默丟掉，上層只看到「模型未回傳文字」卻不知原因。
+        if let Some(錯) = 值.get("error") {
+            self.錯誤 = Some(格式化串流錯誤(錯));
+            return true;
+        }
         if let Some(用量) = 值.get("usage").filter(|u| !u.is_null()) {
             self.用量 = Some(用量.clone());
         }
@@ -3525,9 +3520,15 @@ async fn 收集串流(
                 continue;
             };
             if 累加.吃帶回呼(資料.trim(), 回呼) {
+                if let Some(錯) = 累加.錯誤.clone() {
+                    return Err(format!("後端串流錯誤：{}", 錯).into());
+                }
                 return Ok(serde_json::to_vec(&累加.組裝())?);
             }
         }
+    }
+    if let Some(錯) = 累加.錯誤.clone() {
+        return Err(format!("後端串流錯誤：{}", 錯).into());
     }
     // 沒收到 [DONE] 就斷線：已收到的內容照樣交出去，總比整段丟掉好
     Ok(serde_json::to_vec(&累加.組裝())?)
@@ -3575,7 +3576,7 @@ pub async fn 寄柬串流(
     // 工具開關在傳輸層統一守門：即使呼叫端傳了 tools，off/auto(false) 也不會送出去
     let 體 = 適配器.編碼請求(請求)?;
     let 體 = 注入教學提示(體)?;
-    let 體 = 注入思考參數(體, 適配器.種類())?;
+    let 體 = 注入思考參數(體, 適配器.思考風格())?;
     let 體 = if 適配器.送出工具() {
         體
     } else {
@@ -3853,6 +3854,7 @@ mod 測試 {
             模型: "test-model".to_string(),
             金鑰: "test-key".to_string(),
             工具: 工具設定::新建(工具策略::開啟, true),
+            深度求索: false,
         }
     }
 
@@ -4077,23 +4079,17 @@ mod 測試 {
 
     #[test]
     fn 後端設定值解析與還原() {
-        assert_eq!(解析後端設定("deepseek"), Some((後端種類::DeepSeek, String::new())));
-        assert_eq!(解析後端設定("coarena"), Some((後端種類::Coarena, String::new())));
-        assert_eq!(
-            解析後端設定("generic:groq"),
-            Some((後端種類::通用, "groq".to_string()))
-        );
-        // 舊名 ollama 自動對到通用 + ollama
-        assert_eq!(
-            解析後端設定("ollama"),
-            Some((後端種類::通用, "ollama".to_string()))
-        );
+        // 所有後端都走通用：解析結果直接是 providers 的鍵
+        assert_eq!(解析後端設定("deepseek"), Some("deepseek".to_string()));
+        assert_eq!(解析後端設定("coarena"), Some("coarena".to_string()));
+        assert_eq!(解析後端設定("generic:groq"), Some("groq".to_string()));
+        assert_eq!(解析後端設定("ollama"), Some("ollama".to_string()));
         // 只寫 generic：供應商為空，由呼叫端沿用上次
-        assert_eq!(解析後端設定("generic"), Some((後端種類::通用, String::new())));
+        assert_eq!(解析後端設定("generic"), Some(String::new()));
         assert_eq!(解析後端設定("亂打"), None);
         // 還原
-        assert_eq!(後端設定值(後端種類::DeepSeek, ""), "deepseek");
-        assert_eq!(後端設定值(後端種類::通用, "groq"), "generic:groq");
+        assert_eq!(後端設定值("deepseek"), "generic:deepseek");
+        assert_eq!(後端設定值("groq"), "generic:groq");
     }
 
     #[test]
@@ -4178,28 +4174,28 @@ mod 測試 {
         })).unwrap();
 
         // 自動：完全不動位元組
-        let 自 = 注入思考參數自訂(體.clone(), 後端種類::DeepSeek, 思考模式::自動, "enable_thinking", "true", "false").unwrap();
+        let 自 = 注入思考參數自訂(體.clone(), 思考風格::深度求索, 思考模式::自動, "enable_thinking", "true", "false").unwrap();
         assert_eq!(自, 體);
 
         // DeepSeek：官方格式 thinking.type
-        let 開 = 注入思考參數自訂(體.clone(), 後端種類::DeepSeek, 思考模式::開, "enable_thinking", "true", "false").unwrap();
+        let 開 = 注入思考參數自訂(體.clone(), 思考風格::深度求索, 思考模式::開, "enable_thinking", "true", "false").unwrap();
         let 值: Value = serde_json::from_slice(&開).unwrap();
         assert_eq!(值["thinking"]["type"], "enabled");
-        let 關 = 注入思考參數自訂(體.clone(), 後端種類::DeepSeek, 思考模式::關, "enable_thinking", "true", "false").unwrap();
+        let 關 = 注入思考參數自訂(體.clone(), 思考風格::深度求索, 思考模式::關, "enable_thinking", "true", "false").unwrap();
         let 值: Value = serde_json::from_slice(&關).unwrap();
         assert_eq!(值["thinking"]["type"], "disabled");
 
         // 其他後端：預設布林參數 enable_thinking（不讀本機 config）
-        let 通 = 注入思考參數自訂(體.clone(), 後端種類::通用, 思考模式::開, "enable_thinking", "true", "false").unwrap();
+        let 通 = 注入思考參數自訂(體.clone(), 思考風格::通用, 思考模式::開, "enable_thinking", "true", "false").unwrap();
         let 值: Value = serde_json::from_slice(&通).unwrap();
         assert_eq!(值["enable_thinking"], true);
 
         // Ollama：字串型 reasoning_effort（開 high／關 none）
-        let 開o = 注入思考參數自訂(體.clone(), 後端種類::通用, 思考模式::開, "reasoning_effort", "high", "none").unwrap();
+        let 開o = 注入思考參數自訂(體.clone(), 思考風格::通用, 思考模式::開, "reasoning_effort", "high", "none").unwrap();
         let 值: Value = serde_json::from_slice(&開o).unwrap();
         assert_eq!(值["reasoning_effort"], "high");
         assert!(值.get("enable_thinking").is_none());
-        let 關o = 注入思考參數自訂(體, 後端種類::通用, 思考模式::關, "reasoning_effort", "high", "none").unwrap();
+        let 關o = 注入思考參數自訂(體, 思考風格::通用, 思考模式::關, "reasoning_effort", "high", "none").unwrap();
         let 值: Value = serde_json::from_slice(&關o).unwrap();
         assert_eq!(值["reasoning_effort"], "none");
         // 思考值：布林與字串都要能轉
@@ -4300,35 +4296,72 @@ mod 測試 {
     }
 
     #[test]
-    fn 三種後端與工具清單() {
-        assert_eq!(後端種類::解析("deepseek"), Some(後端種類::DeepSeek));
-        assert_eq!(後端種類::解析("ds"), Some(後端種類::DeepSeek));
-        assert_eq!(後端種類::解析("coarena"), Some(後端種類::Coarena));
-        assert_eq!(後端種類::解析("generic"), Some(後端種類::通用));
-        assert!(後端種類::選單().contains("deepseek"));
-        assert!(!後端種類::選單().contains("ollama"), "舊後端不該再出現在選單");
+    fn 串流中途的錯誤事件會被記下來() {
+        // OpenRouter 免費模型常見：HTTP 200 但 SSE 裡送 {"error":{...}}。
+        // 以前這種事件被默默丟掉，上層只看到「模型未回傳文字」而不知道原因。
+        let mut 累加 = 串流累加::default();
+        assert!(!累加.吃(r#"{"choices":[{"delta":{"content":"你"}}]}"#));
+        let 結束 = 累加.吃(
+            r#"{"error":{"code":502,"message":"Provider returned error","metadata":{"raw":"upstream down"}}}"#,
+        );
+        assert!(結束, "錯誤事件應該讓串流立刻停止");
+        let 錯 = 累加.錯誤.clone().expect("應該記下錯誤");
+        assert!(錯.contains("502"));
+        assert!(錯.contains("Provider returned error"));
+        assert!(錯.contains("upstream down"));
+        // 已收到的內容不因錯誤事件而遺失
+        assert_eq!(累加.內容, "你");
+    }
 
-        // 舊版的獨立後端名稱一律導到通用，實際供應商另外指定
-        for 舊名 in ["openrouter", "ollama", "lmstudio", "lm-studio"] {
-            assert_eq!(後端種類::解析(舊名), Some(後端種類::通用), "{} 應導到通用", 舊名);
+    #[test]
+    fn 通用後端與工具清單() {
+        // 舊名稱全部只是別名，最後都對到 providers 的鍵
+        assert_eq!(解析後端設定("deepseek"), Some("deepseek".to_string()));
+        assert_eq!(解析後端設定("ds"), Some("deepseek".to_string()));
+        assert_eq!(解析後端設定("coarena"), Some("coarena".to_string()));
+        assert_eq!(解析後端設定("generic"), Some(String::new()));
+        assert!(後端選單().contains("generic:"));
+        for 舊名 in ["openrouter", "ollama", "lmstudio", "lm-studio", "deepseek", "coarena"] {
+            assert!(解析後端設定(舊名).is_some(), "{} 應能解析", 舊名);
         }
-        assert_eq!(後端種類::舊名轉供應商("ollama"), Some("ollama"));
-        assert_eq!(後端種類::舊名轉供應商("lm-studio"), Some("lmstudio"));
-        assert_eq!(後端種類::舊名轉供應商("deepseek"), None);
+        assert_eq!(舊名轉供應商("ollama"), Some("ollama"));
+        assert_eq!(舊名轉供應商("lm-studio"), Some("lmstudio"));
+        assert_eq!(舊名轉供應商("deepseek"), Some("deepseek"));
 
-        // 所有後端都有七個工具：bash / read_file / write_file / edit_file / update_memory / web_search / fetch_url
-        for 種類 in [後端種類::DeepSeek, 後端種類::Coarena, 後端種類::通用] {
-            let 工具 = 建立工具清單(種類);
-            let 名稱: Vec<&str> = 工具[..7].iter().map(|t| t["function"]["name"].as_str().unwrap_or("")).collect();
-            assert_eq!(名稱, vec!["bash", "read_file", "write_file", "edit_file", "update_memory", "web_search", "fetch_url"]);
+        // 七個標準工具：bash / read_file / write_file / edit_file / update_memory / web_search / fetch_url
+        let 工具 = 建立工具清單();
+        let 名稱: Vec<&str> = 工具[..7].iter().map(|t| t["function"]["name"].as_str().unwrap_or("")).collect();
+        assert_eq!(名稱, vec!["bash", "read_file", "write_file", "edit_file", "update_memory", "web_search", "fetch_url"]);
+        assert_eq!(建立工具清單().len(), 7);
+
+        // DeepSeek 官方（通用後端 + 深度求索旗標）才有兩個服務端工具
+        let 建 = |深度求索: bool| 通用後端 {
+            顯示名: "測試".into(),
+            端點: "http://127.0.0.1:1/v1/chat/completions".into(),
+            模型: "m".into(),
+            金鑰: String::new(),
+            工具: 工具設定::新建(工具策略::自動, true),
+            深度求索,
+        };
+        let ds = 建(true);
+        assert_eq!(ds.思考風格(), 思考風格::深度求索);
+        assert_eq!(ds.服務端工具().len(), 2);
+        assert!(ds.服務端工具().iter().any(|t| t["type"] == "deepseek_web_search"));
+        let 一般 = 建(false);
+        assert_eq!(一般.思考風格(), 思考風格::通用);
+        assert!(一般.服務端工具().is_empty());
+
+        // 變數模式才附加五個歷史變數工具
+        let 變數工具 = 建立工具清單帶(true);
+        assert_eq!(變數工具.len(), 12);
+        for 名 in ["read_var", "search_vars", "rename_var", "pin_var", "name_turn"] {
+            assert!(
+                變數工具.iter().any(|t| t["function"]["name"] == 名),
+                "缺少變數工具 {}",
+                名
+            );
         }
-        // DeepSeek 另有兩個服務端工具並存
-        let ds工具 = 建立工具清單(後端種類::DeepSeek);
-        assert_eq!(ds工具.len(), 9);
-        assert!(ds工具.iter().any(|t| t["type"] == "deepseek_web_search"));
-        assert!(ds工具.iter().any(|t| t["type"] == "deepseek_read_url"));
-        // 其他後端只有七個工具
-        assert_eq!(建立工具清單(後端種類::通用).len(), 7);
+        assert_eq!(建立工具清單帶(false).len(), 7);
     }
 
     #[test]
@@ -4404,7 +4437,7 @@ mod 測試 {
 
     #[test]
     fn bash描述反映當前環境與逾時() {
-        let 工具 = 建立工具清單(後端種類::Coarena);
+        let 工具 = 建立工具清單();
         let 描述 = 工具[0]["function"]["description"].as_str().unwrap_or("");
         println!("目前 bash 描述：{}", 描述);
         assert!(描述.contains("/app"));
@@ -4443,11 +4476,13 @@ mod 測試 {
 
     #[test]
     fn deepseek請求自動注入日期提醒() {
-        let 適配器 = DeepSeek {
+        let 適配器 = 通用後端 {
+            顯示名: "DeepSeek".to_string(),
             端點: "https://api.deepseek.com/v1/chat/completions".to_string(),
             模型: "deepseek-flash".to_string(),
             金鑰: "test".to_string(),
             工具: 工具設定::新建(工具策略::開啟, true),
+            深度求索: true,
         };
         let 訊息集 = vec![Message::起會("user", "今天的新聞")];
         let 請求 = 對話請求 {

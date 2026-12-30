@@ -169,7 +169,7 @@ fn 目前記憶體MB() -> String {
     }
 }
 
-use crate::adapter::{self, 後端種類, 後端適配器, 工具策略, 思考模式, 教學模式};
+use crate::adapter::{self, 後端適配器, 工具策略, 思考模式, 教學模式};
 use crate::{結局, 對話請求, 對話響應, Message, ToolCall, 讀取後端選擇};
 
 const 最大工具步數: usize = 12;
@@ -414,9 +414,9 @@ fn 載入背景貼圖(ctx: &egui::Context, 路徑: &str) -> Option<egui::Texture
 enum 指令 {
     /// 文字 + 圖片資料網址（data:image/...;base64,...）
     對話(String, Vec<String>),
-    切換後端(後端種類, String),
+    切換後端(String),
     /// config.json 被外部修改：用新設定重建適配器（不清對話）
-    重載後端(後端種類, String),
+    重載後端(String),
     /// config.json 的 mcp_servers 變更：關舊啟新、更新 MCP 工具清單
     重載MCP,
     改模型(String),
@@ -433,6 +433,10 @@ enum 指令 {
     記提示,
     /// 把目前會話匯出成 Markdown，存到工作目錄下的「紀錄」資料夾
     匯出紀錄,
+    /// 使用者從「歷史變數」視窗改名（舊名, 新名）
+    改變數名(String, String),
+    /// 使用者從「歷史變數」視窗設定釘選（名稱, 是否釘選）
+    切換變數釘選(String, bool),
 }
 
 enum 回報 {
@@ -454,6 +458,8 @@ enum 回報 {
     串流片段(adapter::串流事件),
     /// 系統或請求錯誤（摘要, 詳情）：不進聊天記錄，改收進右側錯誤面板
     錯誤(String, String),
+    /// 目前會話的歷史變數清單（給「歷史變數」視窗）
+    變數清單(Vec<變數摘要>),
 }
 
 /// 右側錯誤面板的一筆紀錄。詳情（含後端原始 body）點開才顯示。
@@ -462,6 +468,29 @@ struct 錯誤項目 {
     時間: String,
     摘要: String,
     詳情: String,
+}
+
+/// 一個歷史變數：把一輪對話（使用者＋助手＋工具結果）打包成可命名的片段。
+/// 模型只看得到名稱與摘要，需要細節時呼叫 read_var 展開。
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct 歷史變數 {
+    名稱: String,
+    摘要: String,
+    內容: String,
+    #[serde(default)]
+    釘選: bool,
+    /// 第幾輪（從 1 起算），自動命名 設{序}處地_{主題} 用
+    #[serde(default)]
+    序: usize,
+}
+
+/// 傳給 GUI 顯示的變數摘要（不帶整份內容）
+#[derive(Clone)]
+struct 變數摘要 {
+    名稱: String,
+    摘要: String,
+    釘選: bool,
+    字數: usize,
 }
 
 /// 串流正在往哪一種行上追加（用來決定要不要另起一行）
@@ -524,8 +553,12 @@ fn 工具名稱(策略: 工具策略) -> &'static str {
 }
 
 /// 工具清单：萬用工具（模型自主搜尋／執行）+ 後端專屬服務工具
-fn 建立利器(種類: 後端種類) -> Vec<Value> {
-    adapter::建立工具清單(種類)
+fn 建立利器(適配器: &dyn 後端適配器) -> Vec<Value> {
+    // 變數模式才把 read_var / search_vars / rename_var / pin_var / name_turn 放進工具清單；
+    // 後端專屬的服務端工具（DeepSeek 的兩個）另外接在後面
+    let mut 工具 = adapter::建立工具清單帶(變數模式());
+    工具.extend(適配器.服務端工具());
+    工具
 }
 
 /// egui 內建字型不含中文字，直接載入 Windows 系統字型。
@@ -579,6 +612,8 @@ struct 會話 {
     累計提示次數: usize,
     /// 每次「清空對話」的時間紀錄（永久保留，匯出報告要看）
     重置紀錄: Vec<String>,
+    /// 歷史變數（context_mode = "vars" 時使用）：舊輪次打包成具名變數
+    變數: Vec<歷史變數>,
 }
 
 impl 會話 {
@@ -591,6 +626,7 @@ impl 會話 {
             模型談資: String::new(),
             累計提示次數: 0,
             重置紀錄: Vec::new(),
+            變數: Vec::new(),
         }
     }
 }
@@ -634,6 +670,8 @@ struct 會話存檔 {
     累計提示次數: usize,
     #[serde(default)]
     重置紀錄: Vec<String>,
+    #[serde(default)]
+    變數: Vec<歷史變數>,
 }
 
 const 天干: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
@@ -792,6 +830,381 @@ fn 模型管上下文() -> bool {
         .eq_ignore_ascii_case("model")
 }
 
+// =======================
+// 歷史變數模式（context_mode = "vars"）
+// =======================
+// 舊輪次不再整份重送：每輪結束後打包成具名變數，模型只看「名稱＋摘要＋字數」，
+// 需要細節時呼叫 read_var / search_vars；可 rename_var / pin_var / name_turn。
+
+fn 變數模式() -> bool {
+    adapter::變數模式()
+}
+
+/// 最近幾輪仍完整顯示在對話中（預設 2，可用 config 的 vars_keep_turns 調）
+fn 保留輪數() -> usize {
+    adapter::設定值("", "vars_keep_turns", "VARS_KEEP_TURNS", "2")
+        .parse::<usize>()
+        .unwrap_or(2)
+        .max(1)
+}
+
+/// 清掉名稱裡不允許的字元（保留中英文、數字、底線、連字號），並限長 24 字。
+fn 淨化變數名(原始: &str) -> String {
+    let mut 出 = String::new();
+    for 字 in 原始.trim().chars() {
+        if 字.is_alphanumeric() || 字 == '_' || 字 == '-' {
+            出.push(字);
+        } else if 字.is_whitespace() {
+            出.push('_');
+        }
+        if 出.chars().count() >= 24 {
+            break;
+        }
+    }
+    let 出 = 出.trim_matches('_').to_string();
+    if 出.is_empty() { "var".to_string() } else { 出 }
+}
+
+/// 產生不重複的變數名：撞名時自動加 _2、_3…；`排除序` 用於改名時排除自己。
+fn 唯一變數名(既有: &[歷史變數], 想要: &str, 排除序: Option<usize>) -> String {
+    let 基礎 = 淨化變數名(想要);
+    let 已被用 = |名: &str| {
+        既有
+            .iter()
+            .enumerate()
+            .any(|(i, v)| Some(i) != 排除序 && v.名稱.eq_ignore_ascii_case(名))
+    };
+    if !已被用(&基礎) {
+        return 基礎;
+    }
+    for n in 2..1000 {
+        let 候選 = format!("{}_{}", 基礎, n);
+        if !已被用(&候選) {
+            return 候選;
+        }
+    }
+    基礎
+}
+
+/// 自動命名的主題：取使用者輸入第一行的前幾個字
+fn 自動主題(文字: &str) -> String {
+    let 行 = 文字.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let 短: String = 行
+        .chars()
+        .filter(|c| !"#*`>[]()".contains(*c))
+        .take(10)
+        .collect();
+    let 名 = 淨化變數名(短.trim());
+    if 名 == "var" { String::new() } else { 名 }
+}
+
+/// 自動摘要：優先取助手最後一次正式回答的第一行，其次使用者輸入
+fn 自動摘要(片段: &[Message]) -> String {
+    let 取一行 = |s: &str| -> String {
+        s.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(60)
+            .collect()
+    };
+    for m in 片段.iter().rev() {
+        if m.role == "assistant"
+            && let Some(c) = m.content.as_deref().filter(|c| !c.trim().is_empty())
+        {
+            return 取一行(c);
+        }
+    }
+    for m in 片段.iter() {
+        if m.role == "user"
+            && let Some(c) = m.content.as_deref().filter(|c| !c.trim().is_empty())
+        {
+            return 取一行(c);
+        }
+    }
+    "（工具回合）".to_string()
+}
+
+/// 把一輪的訊息（使用者、助手、工具呼叫與結果）轉成給模型看的文字
+fn 格式化輪次(片段: &[Message]) -> String {
+    let mut 出 = String::new();
+    for m in 片段 {
+        match m.role.as_ref() {
+            "user" => {
+                let 文 = m.content.as_deref().unwrap_or("").trim();
+                if !文.is_empty() {
+                    出.push_str(&format!("【使用者】\n{}\n\n", 文));
+                }
+            }
+            "assistant" => {
+                if let Some(文) = m.content.as_deref().filter(|t| !t.trim().is_empty()) {
+                    出.push_str(&format!("【助手】\n{}\n\n", 文.trim()));
+                }
+                if let Some(呼叫) = m.tool_calls.as_ref() {
+                    let 名: Vec<&str> = 呼叫.iter().map(|t| t.function.name.as_str()).collect();
+                    if !名.is_empty() {
+                        出.push_str(&format!("【助手呼叫工具】{}\n\n", 名.join("、")));
+                    }
+                }
+            }
+            "tool" => {
+                let 文 = m.content.as_deref().unwrap_or("").trim();
+                let 截: String = 文.chars().take(4000).collect();
+                出.push_str(&format!("【工具結果】\n{}\n\n", 截));
+            }
+            _ => {}
+        }
+    }
+    出.trim_end().to_string()
+}
+
+/// 系統提示詞裡的「歷史變數」區塊：列出名稱、摘要、字數；釘選的把內容也附上
+fn 變數提示詞(變數: &[歷史變數]) -> String {
+    let mut 出 = String::from(
+        "\n\n【歷史變數】舊輪次的對話已存成變數，你只看得到名稱、一行摘要與字數；\
+         需要內容時呼叫 read_var(名稱)，名稱看不出來時用 search_vars(關鍵字)；\
+         想替本輪命名可呼叫 name_turn(名稱, 摘要)（不呼叫就自動命名成 設{序}處地_{主題}）。\
+         標記「釘選」的變數內容已附在下方，不必再讀。",
+    );
+    if 變數.is_empty() {
+        出.push_str("\n（目前沒有歷史變數）");
+        return 出;
+    }
+    出.push('\n');
+    let mut 釘選預算 = 6000usize;
+    for v in 變數 {
+        let 字數 = v.內容.chars().count();
+        出.push_str(&format!(
+            "- {}{}：{}｜{} 字\n",
+            v.名稱,
+            if v.釘選 { "（釘選）" } else { "" },
+            if v.摘要.trim().is_empty() { "（無摘要）" } else { v.摘要.trim() },
+            字數
+        ));
+        if v.釘選 && 釘選預算 > 0 {
+            let 上限 = 釘選預算.min(3000);
+            let 取: String = v.內容.chars().take(上限).collect();
+            let 實字 = 取.chars().count();
+            出.push_str(&format!(
+                "  ── 釘選內容 ──\n  {}\n",
+                取.replace('\n', "\n  ")
+            ));
+            釘選預算 = 釘選預算.saturating_sub(實字);
+        }
+    }
+    出
+}
+
+/// 一輪對話正常結束後，把它打包成歷史變數（只在 vars 模式）。
+fn 收束本輪變數(會話: &mut 會話, 輪起點: usize, 待命名: &Option<(String, String)>) {
+    if !變數模式() || 輪起點 >= 會話.訊息.len() {
+        return;
+    }
+    let 片段 = &會話.訊息[輪起點..];
+    let 有回應 = 片段.iter().any(|m| {
+        m.role == "assistant"
+            && (m.content.as_deref().map(|c| !c.trim().is_empty()).unwrap_or(false)
+                || m.tool_calls.as_ref().map(|t| !t.is_empty()).unwrap_or(false))
+    });
+    if !有回應 {
+        return;
+    }
+    let 內容 = 格式化輪次(片段);
+    let 序 = 會話.變數.len() + 1;
+    let (想名, 想摘要) = match 待命名 {
+        Some((n, s)) => (n.clone(), s.clone()),
+        None => (String::new(), String::new()),
+    };
+    let 預設名 = {
+        let 主題 = 片段
+            .iter()
+            .find(|m| m.role == "user")
+            .and_then(|m| m.content.as_deref())
+            .map(自動主題)
+            .unwrap_or_default();
+        format!("設{}處地_{}", 序, if 主題.is_empty() { "對話".to_string() } else { 主題 })
+    };
+    let 名 = 唯一變數名(
+        &會話.變數,
+        if 想名.trim().is_empty() { &預設名 } else { 想名.trim() },
+        None,
+    );
+    let 摘要 = if 想摘要.trim().is_empty() {
+        自動摘要(片段)
+    } else {
+        想摘要.trim().chars().take(80).collect()
+    };
+    會話.變數.push(歷史變數 {
+        名稱: 名,
+        摘要,
+        內容,
+        釘選: false,
+        序,
+    });
+}
+
+/// 從後面數 `保留` 個使用者訊息，回傳那一輪在訊息裡的起始索引。
+fn 最近輪次起點(訊息: &[Message], 保留: usize) -> usize {
+    let mut 剩 = 保留.max(1);
+    for (序, m) in 訊息.iter().enumerate().rev() {
+        if m.role == "user" && m.tool_call_id.is_none() {
+            剩 -= 1;
+            if 剩 == 0 {
+                return 序;
+            }
+        }
+    }
+    0
+}
+
+/// 處理歷史變數相關工具；回傳 None 代表不是變數工具，交回 adapter::執行工具。
+fn 處理變數工具(
+    名稱: &str,
+    參數文字: &str,
+    變數: &mut Vec<歷史變數>,
+    待命名: &mut Option<(String, String)>,
+) -> Option<String> {
+    let 參數: serde_json::Value = serde_json::from_str(參數文字).unwrap_or_default();
+    let 取字 = |鍵們: &[&str]| -> String {
+        for k in 鍵們 {
+            if let Some(v) = 參數.get(*k).and_then(|v| v.as_str()) {
+                return v.trim().to_string();
+            }
+        }
+        String::new()
+    };
+    let 清單字 = |變數: &[歷史變數]| -> String {
+        if 變數.is_empty() {
+            return "（目前沒有任何歷史變數）".to_string();
+        }
+        變數
+            .iter()
+            .map(|v| format!("{}（{}）", v.名稱, v.摘要))
+            .collect::<Vec<_>>()
+            .join("；")
+    };
+    match 名稱 {
+        "read_var" => {
+            let 名 = 取字(&["name", "名稱"]);
+            if 名.is_empty() {
+                return Some("[read_var] 未提供 name".to_string());
+            }
+            match 變數.iter().find(|v| v.名稱.eq_ignore_ascii_case(&名)) {
+                Some(v) => {
+                    let 上限 = 12000usize;
+                    if v.內容.chars().count() > 上限 {
+                        let 頭: String = v.內容.chars().take(上限).collect();
+                        Some(format!(
+                            "[變數 {}]（內容過長，僅顯示前 {} 字）\n{}",
+                            v.名稱, 上限, 頭
+                        ))
+                    } else {
+                        Some(format!("[變數 {}]\n{}", v.名稱, v.內容))
+                    }
+                }
+                None => Some(format!(
+                    "[read_var] 找不到變數「{}」。現有變數：{}",
+                    名,
+                    清單字(變數)
+                )),
+            }
+        }
+        "search_vars" => {
+            let 詞 = 取字(&["keyword", "query", "關鍵字"]);
+            if 詞.is_empty() {
+                return Some("[search_vars] 未提供 keyword".to_string());
+            }
+            let 詞字: Vec<char> = 詞.to_lowercase().chars().collect();
+            let mut 命中 = Vec::new();
+            for v in 變數.iter() {
+                let 名低 = v.名稱.to_lowercase();
+                let 摘低 = v.摘要.to_lowercase();
+                if 名低.contains(&詞.to_lowercase()) || 摘低.contains(&詞.to_lowercase()) {
+                    命中.push(format!("- {}：{}", v.名稱, v.摘要));
+                } else {
+                    let 低: Vec<char> = v.內容.to_lowercase().chars().collect();
+                    if 詞字.len() <= 低.len()
+                        && let Some(位) = 低.windows(詞字.len()).position(|w| w == 詞字.as_slice())
+                    {
+                        let 起 = 位.saturating_sub(40);
+                        let 片段: String = 低[起..].iter().take(120).collect();
+                        命中.push(format!(
+                            "- {}（片段）：…{}…",
+                            v.名稱,
+                            片段.replace('\n', " ")
+                        ));
+                    }
+                }
+                if 命中.len() >= 5 {
+                    break;
+                }
+            }
+            if 命中.is_empty() {
+                Some(format!(
+                    "[search_vars] 找不到含「{}」的變數。現有變數：{}",
+                    詞,
+                    清單字(變數)
+                ))
+            } else {
+                Some(format!(
+                    "[search_vars] 符合「{}」的變數：\n{}",
+                    詞,
+                    命中.join("\n")
+                ))
+            }
+        }
+        "rename_var" => {
+            let 舊 = 取字(&["old_name", "舊名", "from"]);
+            let 新 = 取字(&["new_name", "新名", "to"]);
+            if 舊.is_empty() || 新.is_empty() {
+                return Some("[rename_var] 需要 old_name 與 new_name".to_string());
+            }
+            match 變數.iter().position(|v| v.名稱.eq_ignore_ascii_case(&舊)) {
+                Some(序) => {
+                    let 新名 = 唯一變數名(變數, &新, Some(序));
+                    變數[序].名稱 = 新名.clone();
+                    Some(format!("[rename_var] 已改名：{} → {}", 舊, 新名))
+                }
+                None => Some(format!(
+                    "[rename_var] 找不到變數「{}」。現有變數：{}",
+                    舊,
+                    清單字(變數)
+                )),
+            }
+        }
+        "pin_var" => {
+            let 名 = 取字(&["name", "名稱"]);
+            let 要釘 = 參數.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true);
+            match 變數.iter_mut().find(|v| v.名稱.eq_ignore_ascii_case(&名)) {
+                Some(v) => {
+                    v.釘選 = 要釘;
+                    Some(format!(
+                        "[pin_var] 已{}變數「{}」",
+                        if 要釘 { "釘選" } else { "取消釘選" },
+                        v.名稱
+                    ))
+                }
+                None => Some(format!(
+                    "[pin_var] 找不到變數「{}」。現有變數：{}",
+                    名,
+                    清單字(變數)
+                )),
+            }
+        }
+        "name_turn" => {
+            let 名 = 取字(&["name", "名稱"]);
+            let 摘要 = 取字(&["summary", "摘要"]);
+            if 名.is_empty() && 摘要.is_empty() {
+                return Some("[name_turn] 需要 name 或 summary".to_string());
+            }
+            *待命名 = Some((名, 摘要));
+            Some("[name_turn] 已記下，本輪結束後會用這個名稱與摘要建立變數".to_string())
+        }
+        _ => None,
+    }
+}
+
 /// 對話轉成模型看得懂也能改的 JSON（只存文字，圖片比照 sessions.json 不存）
 #[allow(non_snake_case)]
 fn 對話轉JSON(會話: &會話) -> Vec<serde_json::Value> {
@@ -910,6 +1323,7 @@ fn 存會話(會話集: &[會話], 目前: usize) {
             模型談資: s.模型談資.clone(),
             累計提示次數: s.累計提示次數,
             重置紀錄: s.重置紀錄.clone(),
+            變數: s.變數.clone(),
         })
         .collect();
     if let Ok(文字) = serde_json::to_string_pretty(&資料) {
@@ -944,6 +1358,7 @@ fn 讀會話() -> Option<(Vec<會話>, usize)> {
                 模型談資: d.模型談資,
                 累計提示次數: d.累計提示次數,
                 重置紀錄: d.重置紀錄,
+                變數: d.變數,
             }
         })
         .collect();
@@ -956,6 +1371,23 @@ fn 同步會話清單(回報送: &Sender<回報>, ctx: &egui::Context, 會話集
         會話集.iter().map(|s| s.名稱.clone()).collect(),
         目前,
     ));
+    if let Some(s) = 會話集.get(目前) {
+        同步變數清單(回報送, ctx, &s.變數);
+    }
+}
+
+/// 把目前會話的歷史變數清單（只帶摘要）送給 GUI 的「歷史變數」視窗。
+fn 同步變數清單(回報送: &Sender<回報>, ctx: &egui::Context, 變數: &[歷史變數]) {
+    let 清單: Vec<變數摘要> = 變數
+        .iter()
+        .map(|v| 變數摘要 {
+            名稱: v.名稱.clone(),
+            摘要: v.摘要.clone(),
+            釘選: v.釘選,
+            字數: v.內容.chars().count(),
+        })
+        .collect();
+    推送(回報送, ctx, 回報::變數清單(清單));
 }
 
 
@@ -1129,8 +1561,8 @@ fn 啟動背景工作(指令收: Receiver<指令>, 回報送: Sender<回報>, �
             };
 
             let 用戶 = reqwest::Client::new();
-            let (初始後端, 初始供應商) = 讀取後端選擇();
-            let mut 適配器 = match adapter::建立適配器(初始後端, &初始供應商) {
+            let 初始供應商 = 讀取後端選擇();
+            let mut 適配器 = match adapter::建立適配器(&初始供應商) {
                 Ok(a) => a,
                 Err(e) => {
                     推送錯誤(&回報送, &上下文, "無法建立適配器", e.to_string());
@@ -1221,14 +1653,21 @@ async fn 處理指令(
                 }
             }
             let 上下文 = &mut 會話.訊息;
+            // 本輪起始位置（變數模式收束本輪時要從這裡切片）
+            let 輪起點 = 上下文.len();
+            // 模型可用 name_turn 工具替本輪命名與摘要，本輪結束時才建立變數
+            let mut 待命名: Option<(String, String)> = None;
             let 記憶 = 合併記憶(&會話.談資, &會話.模型談資);
-            let 完整系統提示詞 = 組裝系統提示詞(
+            let mut 完整系統提示詞 = 組裝系統提示詞(
                 系統提示詞,
                 &記憶,
                 會話.提示次數,
                 &會話.名稱,
                 模型管上下文(),
             );
+            if 變數模式() {
+                完整系統提示詞.push_str(&變數提示詞(&會話.變數));
+            }
             if 圖片.is_empty() {
                 上下文.push(Message::起會("user", 文字));
             } else {
@@ -1240,7 +1679,7 @@ async fn 處理指令(
                 上下文.push(Message::帶圖("user", 文字, 圖片));
             }
 
-            let 利器 = 建立利器(適配器.種類());
+            let 利器 = 建立利器(&**適配器);
             // 狀態雜湊：同一個工具+參數、或同一段錯誤，出現第二次就中斷並切換提示模式
             let mut 狀態追蹤 = adapter::狀態追蹤::default();
 
@@ -1261,11 +1700,18 @@ async fn 處理指令(
                 let mut 限流重試次數 = 0;
                 let (緩衝結果, 串流了內容, 串流了推理) = loop {
                     // 每次迴圈都重新從最新「上下文」組裝請求，模型才看得到上一步的工具結果
-                    let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
+                    // 變數模式：只送最近幾輪，其餘舊輪次以「歷史變數表」呈現（見系統提示詞）
+                    let 檢視: Vec<Message<'_>> = if 變數模式() {
+                        let 起 = 最近輪次起點(上下文, 保留輪數());
+                        上下文[起..].to_vec()
+                    } else {
                         上下文.clone()
+                    };
+                    let mut 請求訊息: Vec<Message<'_>> = if 完整系統提示詞.trim().is_empty() {
+                        檢視
                     } else {
                         let mut 暫時 = vec![Message::起會("system", 完整系統提示詞.as_str())];
-                        暫時.extend(上下文.iter().cloned());
+                        暫時.extend(檢視);
                         暫時
                     };
                     let 丟棄 = crate::裁剪訊息(&mut 請求訊息, 預算);
@@ -1467,7 +1913,7 @@ async fn 處理指令(
                             }
                             None => true,
                         };
-                        // update_memory 要動會話狀態，走不到 adapter 的無狀態通道
+                        // update_memory 與歷史變數工具要動會話狀態，走不到 adapter 的無狀態通道
                         let 執行結果 = if !放行 {
                             "[已取消] 學生沒有確認這項高風險操作，未執行".to_string()
                         } else if 工具.function.name == "update_memory" {
@@ -1478,6 +1924,16 @@ async fn 處理指令(
                                 &mut 會話.模型談資,
                                 &工具.function.arguments,
                             )
+                        } else if let Some(結果) = 處理變數工具(
+                            &工具.function.name,
+                            &工具.function.arguments,
+                            &mut 會話.變數,
+                            &mut 待命名,
+                        ) {
+                            if matches!(工具.function.name.as_str(), "rename_var" | "pin_var") {
+                                同步變數清單(回報送, ctx, &會話.變數);
+                            }
+                            結果
                         } else {
                             adapter::執行工具(
                                 用戶,
@@ -1534,13 +1990,33 @@ async fn 處理指令(
                     && let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
                         推送(回報送, ctx, 回報::一行(format!("[思考] {}", 推理.trim())));
                     }
-                match &模型訊息.content {
-                    Some(內容) if !內容.is_empty() => {
-                        if !串流了內容 {
-                            推送(回報送, ctx, 回報::一行(format!("模型：{}", 內容)));
-                        }
+                let 有內容 = 模型訊息.content.as_deref().map(|c| !c.is_empty()).unwrap_or(false);
+                let 有推理 = 模型訊息
+                    .推理
+                    .as_deref()
+                    .map(|t| !t.trim().is_empty())
+                    .unwrap_or(false);
+                let 有工具呼叫 = 模型訊息
+                    .tool_calls
+                    .as_ref()
+                    .map(|g| !g.is_empty())
+                    .unwrap_or(false);
+                if 有內容 {
+                    if !串流了內容 {
+                        推送(回報送, ctx, 回報::一行(format!("模型：{}", 模型訊息.content.as_deref().unwrap_or(""))));
                     }
-                    _ => 推送(回報送, ctx, 回報::一行("[模型未回傳文字]".into())),
+                } else {
+                    // 空回應要說清楚原因，不能只丟一句「未回傳文字」讓人猜
+                    let 說明 = if 有推理 && !adapter::顯示思考() {
+                        "[模型未回傳文字] 模型只輸出了思考內容（「顯示」目前關閉）；可勾選「顯示」查看，或把思考模式設為「關」"
+                    } else if 有推理 {
+                        "[模型未回傳文字] 模型只輸出了思考內容、沒有正式回答（可重試或換模型）"
+                    } else if 有工具呼叫 {
+                        "[模型未回傳文字] 模型只回傳了工具呼叫，但工具未啟用"
+                    } else {
+                        "[模型未回傳文字] 後端回傳了空內容（免費模型供應商暫時失敗或被限流很常見，可重試或換模型）"
+                    };
+                    推送(回報送, ctx, 回報::一行(說明.into()));
                 }
                 if 模型訊息.tool_calls.is_some() && !允許工具 {
                     推送(
@@ -1549,7 +2025,16 @@ async fn 處理指令(
                         回報::一行("[提示] 工具已停用，忽略模型回傳的 tool_calls".into()),
                     );
                 }
-                上下文.push(模型訊息.轉為永久所有權());
+                // 完全空的 assistant 訊息不要推進上下文：部分供應商會拒收空 content，
+                // 也會讓下一輪模型看到一則沒有意義的空白回覆。
+                if 有內容 || 有推理 || 有工具呼叫 {
+                    上下文.push(模型訊息.轉為永久所有權());
+                }
+                // 變數模式：把這一輪打包成具名變數，下次只以「名稱＋摘要」出現
+                收束本輪變數(會話, 輪起點, &待命名);
+                if 變數模式() {
+                    同步變數清單(回報送, ctx, &會話.變數);
+                }
                 break;
             }
 
@@ -1557,10 +2042,10 @@ async fn 處理指令(
             推送(回報送, ctx, 回報::勞形(false));
         }
 
-        指令::切換後端(種類, 供應商) => match adapter::建立適配器(種類, &供應商) {
+        指令::切換後端(供應商) => match adapter::建立適配器(&供應商) {
             Ok(新適配器) => {
                 // 把使用者選的後端寫進 config（單一來源 backend），下次啟動才記得
-                adapter::設值("", "backend", &adapter::後端設定值(種類, &供應商));
+                adapter::設值("", "backend", &adapter::後端設定值(&供應商));
                 
                 if let Err(e) = adapter::確保本機引擎執行中(&*新適配器).await {
                     推送(回報送, ctx, 回報::一行(format!("[警告] {}", e)));
@@ -1568,6 +2053,8 @@ async fn 處理指令(
                 *適配器 = 新適配器;
                 adapter::預備工具能力(用戶, &mut **適配器).await;
                 會話集[*目前].訊息.clear();
+                會話集[*目前].變數.clear();
+                同步變數清單(回報送, ctx, &會話集[*目前].變數);
                 推送(
                     回報送,
                     ctx,
@@ -1578,7 +2065,7 @@ async fn 處理指令(
             Err(e) => 推送錯誤(回報送, ctx, "切換後端失敗", e.to_string()),
         },
 
-        指令::重載後端(種類, 供應商) => match adapter::建立適配器(種類, &供應商) {
+        指令::重載後端(供應商) => match adapter::建立適配器(&供應商) {
             Ok(新適配器) => {
                 if let Err(e) = adapter::確保本機引擎執行中(&*新適配器).await {
                     推送(回報送, ctx, 回報::一行(format!("[警告] {}", e)));
@@ -1716,8 +2203,10 @@ async fn 處理指令(
             let 筆數 = 會話集[*目前].訊息.len();
             let 當時 = format!("{} {}", adapter::日期字串(), adapter::時間字串());
             會話集[*目前].訊息.clear();
+            會話集[*目前].變數.clear();
             會話集[*目前].提示次數 = 0;
             會話集[*目前].重置紀錄.push(當時);
+            同步變數清單(回報送, ctx, &會話集[*目前].變數);
             推送(回報送, ctx, 回報::提示次數(0));
             推送(
                 回報送,
@@ -1738,6 +2227,54 @@ async fn 處理指令(
             );
             存會話(會話集, *目前);
         }
+        指令::改變數名(舊, 新) => {
+            let 結果 = {
+                let 會話 = &mut 會話集[*目前];
+                match 會話.變數.iter().position(|v| v.名稱.eq_ignore_ascii_case(&舊)) {
+                    Some(序) => {
+                        let 新名 = 唯一變數名(&會話.變數, &新, Some(序));
+                        會話.變數[序].名稱 = 新名.clone();
+                        Ok(新名)
+                    }
+                    None => Err(format!("找不到變數「{}」", 舊)),
+                }
+            };
+            match 結果 {
+                Ok(新名) => {
+                    存會話(會話集, *目前);
+                    同步變數清單(回報送, ctx, &會話集[*目前].變數);
+                    推送(回報送, ctx, 回報::一行(format!("[變數] 已改名：{} → {}", 舊, 新名)));
+                }
+                Err(e) => 推送錯誤(回報送, ctx, "變數改名失敗", e),
+            }
+        }
+
+        指令::切換變數釘選(名, 釘) => {
+            let 找到 = {
+                let 會話 = &mut 會話集[*目前];
+                match 會話.變數.iter_mut().find(|v| v.名稱.eq_ignore_ascii_case(&名)) {
+                    Some(v) => {
+                        v.釘選 = 釘;
+                        Some(v.名稱.clone())
+                    }
+                    None => None,
+                }
+            };
+            if let Some(顯示名) = 找到 {
+                存會話(會話集, *目前);
+                同步變數清單(回報送, ctx, &會話集[*目前].變數);
+                推送(
+                    回報送,
+                    ctx,
+                    回報::一行(format!(
+                        "[變數] {}：{}",
+                        if 釘 { "已釘選" } else { "已取消釘選" },
+                        顯示名
+                    )),
+                );
+            }
+        }
+
         指令::匯出紀錄 => {
             let 會話 = &會話集[*目前];
             let 內容 = 匯出會話(會話);
@@ -1785,7 +2322,6 @@ pub struct GuiApp {
     /// logic() 算出的送出意圖，暫存給ui()方法使用，且0.37版本將update拆成兩階段
     待送出: bool,
 
-    選定後端: 後端種類,
     選定供應商: String,
     選定工具: 工具策略,
     選定教學: 教學模式,
@@ -1821,6 +2357,9 @@ pub struct GuiApp {
 
     顯示談資窗: bool,
     談資草稿: String,
+    顯示變數窗: bool,
+    變數清單: Vec<變數摘要>,
+    變數名稱草稿: Vec<String>,
     會話清單: Vec<String>,
     目前會話: usize,
     新會話名: String,
@@ -1848,7 +2387,7 @@ impl GuiApp {
         let (指令送, 指令收) = mpsc::channel();
         let (回報送, 回報收) = mpsc::channel();
         啟動背景工作(指令收, 回報送, cc.egui_ctx.clone());
-        let (初始後端, 初始供應商) = 讀取後端選擇();
+        let 初始供應商 = 讀取後端選擇();
         let (用wsl, 用podman) = adapter::環境狀態();
         let 環境摘要 = format!(
             "[系統] 執行環境：{} + {}",
@@ -1868,7 +2407,6 @@ impl GuiApp {
             忙碌: false,
             注音組字中: false,
             待送出: false,
-            選定後端: 初始後端,
             選定供應商: 初始供應商,
             選定工具: 工具策略::自動,
             選定教學: adapter::教學模式現值(),
@@ -1894,6 +2432,9 @@ impl GuiApp {
             用podman: adapter::環境狀態().1,
             顯示談資窗: false,
             談資草稿: String::new(),
+            顯示變數窗: false,
+            變數清單: Vec::new(),
+            變數名稱草稿: Vec::new(),
             會話清單: vec!["預設會話".to_string()],
             目前會話: 0,
             新會話名: String::new(),
@@ -2008,19 +2549,18 @@ impl GuiApp {
         self.用wsl = 用wsl;
         self.用podman = 用podman;
         // 後端／供應商：請背景重建適配器（模型、金鑰、base_url 的修改都會生效，不清對話）
-        let (種類, 供應商) = adapter::目前後端選擇();
-        let 新供應商 = if 種類 == 後端種類::通用 && 供應商.is_empty() {
+        let 供應商 = adapter::目前後端選擇();
+        let 新供應商 = if 供應商.is_empty() {
             self.選定供應商.clone()
         } else {
             供應商
         };
-        self.選定後端 = 種類;
         self.選定供應商 = 新供應商.clone();
         // 只有會影響適配器的設定變了才重建（改外觀／思考開關之類不用重連後端）
         let 新快照 = adapter::設定快照();
         let 後端相關 = ["backend", "deepseek", "coarena", "providers", "tools"];
         if 後端相關.iter().any(|k| 舊快照.get(k) != 新快照.get(k)) {
-            let _ = self.指令送.send(指令::重載後端(種類, 新供應商));
+            let _ = self.指令送.send(指令::重載後端(新供應商));
         }
         if 舊快照.get("mcp_servers") != 新快照.get("mcp_servers") {
             let _ = self.指令送.send(指令::重載MCP);
@@ -2153,6 +2693,10 @@ impl GuiApp {
                         }
                     }
                 }
+                回報::變數清單(清單) => {
+                    self.變數名稱草稿 = 清單.iter().map(|v| v.名稱.clone()).collect();
+                    self.變數清單 = 清單;
+                }
             }
         }
     }
@@ -2246,63 +2790,49 @@ impl eframe::App for GuiApp {
         egui::Panel::top("設定列").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("後端");
-                let 原本 = self.選定後端;
                 let 原本供應商 = self.選定供應商.clone();
-                let mut 切換 = false;
-                egui::ComboBox::from_id_salt("後端選單")
-                    .selected_text(match self.選定後端 {
-                        後端種類::DeepSeek => "deepseek".to_string(),
-                        後端種類::Coarena => "coarena".to_string(),
-                        後端種類::通用 => {
-                            if self.選定供應商.is_empty() {
-                                "通用（未指定）".to_string()
-                            } else {
-                                format!("通用：{}", self.選定供應商)
-                            }
+                let 選項 = adapter::通用供應商選項();
+                let 顯示目前 = 選項
+                    .iter()
+                    .find(|(鍵, _)| *鍵 == self.選定供應商)
+                    .map(|(鍵, 名)| {
+                        if 名 == 鍵 {
+                            鍵.clone()
+                        } else {
+                            format!("{}（{}）", 名, 鍵)
                         }
                     })
-                    .width(130.0)
-                    .show_ui(ui, |ui| {
-                        // 這兩個是為本專案調過的專屬後端，直接可用、不必自己填端點
-                        ui.label(egui::RichText::new("推薦").small().strong());
-                        for (種類, 文字) in [
-                            (後端種類::DeepSeek, "deepseek"),
-                            (後端種類::Coarena, "coarena"),
-                        ] {
-                            if ui.selectable_value(&mut self.選定後端, 種類, 文字).clicked() {
-                                切換 = true;
-                            }
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new("通用（providers）").italics().weak());
-                        let 供應商 = adapter::通用供應商選項();
-                        if 供應商.is_empty() {
-                            ui.label(egui::RichText::new("（config.json 尚無 providers）").small().weak());
+                    .unwrap_or_else(|| {
+                        if self.選定供應商.is_empty() {
+                            "（未指定）".to_string()
                         } else {
-                            // 通用後端的所有項目共用同一個 enum 變體，若用 selectable_value
-                            // 會全部亮起；改以「供應商鍵」判斷選取狀態。
-                            for (鍵, 顯示名) in &供應商 {
-                                let 已選 = self.選定後端 == 後端種類::通用
-                                    && self.選定供應商 == *鍵;
-                                let 標籤 = if 顯示名 == 鍵 {
-                                    鍵.clone()
-                                } else {
-                                    format!("{}（{}）", 顯示名, 鍵)
-                                };
-                                if ui.selectable_label(已選, 標籤).clicked() {
-                                    self.選定後端 = 後端種類::通用;
-                                    self.選定供應商 = 鍵.clone();
-                                    切換 = true;
-                                }
+                            self.選定供應商.clone()
+                        }
+                    });
+                egui::ComboBox::from_id_salt("後端選單")
+                    .selected_text(顯示目前)
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        // 所有後端都走通用後端，清單直接列出 config.json 的 providers
+                        if 選項.is_empty() {
+                            ui.label(egui::RichText::new("（config.json 尚無 providers）").small().weak());
+                        }
+                        for (鍵, 顯示名) in &選項 {
+                            let 已選 = self.選定供應商 == *鍵;
+                            let 標籤 = if 顯示名 == 鍵 {
+                                鍵.clone()
+                            } else {
+                                format!("{}（{}）", 顯示名, 鍵)
+                            };
+                            if ui.selectable_label(已選, 標籤).clicked() {
+                                self.選定供應商 = 鍵.clone();
                             }
                         }
                     });
-                let 真的切換 = 切換
-                    && (self.選定後端 != 原本 || self.選定供應商 != 原本供應商);
-                if 真的切換 && !self.忙碌 {
+                if self.選定供應商 != 原本供應商 && !self.忙碌 {
                     let _ = self
                         .指令送
-                        .send(指令::切換後端(self.選定後端, self.選定供應商.clone()));
+                        .send(指令::切換後端(self.選定供應商.clone()));
                 }
 
                 ui.separator();
@@ -2469,6 +2999,13 @@ impl eframe::App for GuiApp {
                 }
                 if ui.button("談資").clicked() {
                     self.顯示談資窗 = !self.顯示談資窗;
+                }
+                if ui
+                    .button("變數")
+                    .on_hover_text("歷史變數（context_mode = vars）：舊輪次存成具名變數，可改名或釘選")
+                    .clicked()
+                {
+                    self.顯示變數窗 = !self.顯示變數窗;
                 }
                 if ui.button("此起彼伏").clicked() {
                     self.顯示會話窗 = !self.顯示會話窗;
@@ -2645,6 +3182,68 @@ impl eframe::App for GuiApp {
                 self.待確認 = None;
             }
         }
+
+        egui::Window::new("歷史變數")
+            .open(&mut self.顯示變數窗)
+            .default_size([580.0, 380.0])
+            .resizable(true)
+            .show(ui.ctx(), |ui| {
+                ui.label("舊輪次會打包成具名變數，模型只看得到名稱與一行摘要，需要時它會呼叫 read_var 展開。你可以在這裡改名或釘選（釘選的內容會一直留在系統提示詞）。");
+                ui.label(
+                    egui::RichText::new(format!(
+                        "模式：{}　保留最近 {} 輪完整顯示",
+                        if 變數模式() { "vars" } else { "非 vars（請把 config.json 的 context_mode 設為 \"vars\"）" },
+                        保留輪數()
+                    ))
+                    .small()
+                    .weak(),
+                );
+                ui.separator();
+                if self.變數清單.is_empty() {
+                    ui.label(egui::RichText::new("目前沒有變數").weak());
+                    return;
+                }
+                if self.變數名稱草稿.len() != self.變數清單.len() {
+                    self.變數名稱草稿 = self.變數清單.iter().map(|v| v.名稱.clone()).collect();
+                }
+                let mut 改名: Option<(String, String)> = None;
+                let mut 釘選: Option<(String, bool)> = None;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for 序 in 0..self.變數清單.len() {
+                        let 資 = self.變數清單[序].clone();
+                        ui.horizontal_wrapped(|ui| {
+                            let 草 = &mut self.變數名稱草稿[序];
+                            ui.add(egui::TextEdit::singleline(草).desired_width(170.0));
+                            let 新名 = 草.trim().to_string();
+                            if ui
+                                .add_enabled(
+                                    !新名.is_empty() && 新名 != 資.名稱,
+                                    egui::Button::new("改名").small(),
+                                )
+                                .clicked()
+                            {
+                                改名 = Some((資.名稱.clone(), 新名));
+                            }
+                            let mut 釘 = 資.釘選;
+                            if ui.checkbox(&mut 釘, "釘選").changed() {
+                                釘選 = Some((資.名稱.clone(), 釘));
+                            }
+                            ui.label(
+                                egui::RichText::new(format!("{}｜{} 字", 資.摘要, 資.字數))
+                                    .small()
+                                    .weak(),
+                            );
+                        });
+                        ui.separator();
+                    }
+                });
+                if let Some((舊, 新)) = 改名 {
+                    let _ = self.指令送.send(指令::改變數名(舊, 新));
+                }
+                if let Some((名, 釘)) = 釘選 {
+                    let _ = self.指令送.send(指令::切換變數釘選(名, 釘));
+                }
+            });
 
         egui::Window::new("談資（跨輪次對話摘要）")
             .open(&mut self.顯示談資窗)
@@ -3451,5 +4050,160 @@ mod 測試 {
         assert_eq!(上層目錄("D:/專案"), "D:/");
         assert_eq!(上層目錄("D:/"), "D:/");
         assert_eq!(上層目錄("C:/Users/acer"), "C:/Users");
+    }
+
+    #[test]
+    fn 變數名淨化與去重() {
+        assert_eq!(淨化變數名("  blink led  "), "blink_led");
+        assert_eq!(淨化變數名("arduino/接線!"), "arduino接線");
+        assert_eq!(淨化變數名("   "), "var");
+        // 超過 24 字會被截斷
+        assert!(淨化變數名(&"長".repeat(40)).chars().count() <= 24);
+
+        let 既有 = vec![
+            歷史變數 { 名稱: "blink".into(), 摘要: String::new(), 內容: String::new(), 釘選: false, 序: 1 },
+            歷史變數 { 名稱: "blink_2".into(), 摘要: String::new(), 內容: String::new(), 釘選: false, 序: 2 },
+        ];
+        assert_eq!(唯一變數名(&既有, "blink", None), "blink_3");
+        assert_eq!(唯一變數名(&既有, "新名字", None), "新名字");
+        // 改名時排除自己，不會變成 blink_2
+        assert_eq!(唯一變數名(&既有, "blink", Some(0)), "blink");
+    }
+
+    #[test]
+    fn 變數工具讀搜改釘命名() {
+        let mut 變數 = vec![
+            歷史變數 {
+                名稱: "blink".into(),
+                摘要: "Arduino LED 每秒閃爍".into(),
+                內容: "【使用者】\n寫 LED 閃爍\n【助手】\n已完成".into(),
+                釘選: false,
+                序: 1,
+            },
+            歷史變數 {
+                名稱: "t2_接線".into(),
+                摘要: "接線說明".into(),
+                內容: "【使用者】\nLED 接 D13 與 GND".into(),
+                釘選: false,
+                序: 2,
+            },
+        ];
+        let mut 待命名 = None;
+        // read_var 展開內容；找不到時列出既有變數
+        let 讀 = 處理變數工具("read_var", r#"{"name":"blink"}"#, &mut 變數, &mut 待命名).unwrap();
+        assert!(讀.contains("寫 LED 閃爍"));
+        let 無 = 處理變數工具("read_var", r#"{"name":"不存在"}"#, &mut 變數, &mut 待命名).unwrap();
+        assert!(無.contains("找不到") && 無.contains("blink"));
+        // search_vars 用內容片段找
+        let 搜 = 處理變數工具("search_vars", r#"{"keyword":"D13"}"#, &mut 變數, &mut 待命名).unwrap();
+        assert!(搜.contains("t2_接線"));
+        // rename_var 改名並自動去重
+        let 改 = 處理變數工具(
+            "rename_var",
+            r#"{"old_name":"t2_接線","new_name":"blink"}"#,
+            &mut 變數,
+            &mut 待命名,
+        )
+        .unwrap();
+        assert!(改.contains("blink_2"));
+        assert_eq!(變數[1].名稱, "blink_2");
+        // pin_var 釘選與取消
+        處理變數工具("pin_var", r#"{"name":"blink"}"#, &mut 變數, &mut 待命名).unwrap();
+        assert!(變數[0].釘選);
+        處理變數工具("pin_var", r#"{"name":"blink","pinned":false}"#, &mut 變數, &mut 待命名).unwrap();
+        assert!(!變數[0].釘選);
+        // name_turn 只記下待命名，不會立刻建立變數
+        let 名 = 處理變數工具(
+            "name_turn",
+            r#"{"name":"led_blink","summary":"完成 LED 閃爍"}"#,
+            &mut 變數,
+            &mut 待命名,
+        )
+        .unwrap();
+        assert!(名.contains("已記下"));
+        assert_eq!(待命名, Some(("led_blink".to_string(), "完成 LED 閃爍".to_string())));
+        // 非變數工具回 None
+        assert!(處理變數工具("bash", r#"{"command":"ls"}"#, &mut 變數, &mut 待命名).is_none());
+    }
+
+    #[test]
+    fn 變數提示詞列出摘要並附上釘選內容() {
+        let 變數 = vec![
+            歷史變數 {
+                名稱: "接線".into(),
+                摘要: "LED 接 D13".into(),
+                內容: "完整接線內容".into(),
+                釘選: true,
+                序: 1,
+            },
+            歷史變數 {
+                名稱: "t2_對話".into(),
+                摘要: "一般討論".into(),
+                內容: "不該出現的內容".into(),
+                釘選: false,
+                序: 2,
+            },
+        ];
+        let 文 = 變數提示詞(&變數);
+        assert!(文.contains("【歷史變數】"));
+        assert!(文.contains("接線（釘選）：LED 接 D13"));
+        assert!(文.contains("完整接線內容"));
+        assert!(文.contains("t2_對話：一般討論"));
+        assert!(!文.contains("不該出現的內容"), "未釘選的內容不該直接出現");
+        // 沒有變數時也要有提示
+        assert!(變數提示詞(&[]).contains("目前沒有歷史變數"));
+    }
+
+    #[test]
+    fn 最近輪次起點只保留最後幾輪() {
+        let 訊息: Vec<Message<'static>> = vec![
+            Message::起會("user", "第一輪"),
+            Message::起會("assistant", "回答一"),
+            Message::起會("user", "第二輪"),
+            Message::起會("assistant", "回答二"),
+            Message::起會("user", "第三輪"),
+        ];
+        // 保留 1 輪：只從第三輪開始
+        assert_eq!(最近輪次起點(&訊息, 1), 4);
+        // 保留 2 輪：從第二輪開始
+        assert_eq!(最近輪次起點(&訊息, 2), 2);
+        // 保留很多輪：從頭開始
+        assert_eq!(最近輪次起點(&訊息, 10), 0);
+    }
+
+    #[test]
+    fn 格式化輪次含工具呼叫與結果() {
+        let 片段 = vec![
+            Message::起會("user", "編譯看看"),
+            Message {
+                role: std::borrow::Cow::Borrowed("assistant"),
+                content: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "call_1".into(),
+                    call_type: "function".into(),
+                    function: crate::FunctionCall {
+                        name: "bash".into(),
+                        arguments: "{}".into(),
+                    },
+                }]),
+                tool_call_id: None,
+                圖片: Vec::new(),
+                推理: None,
+            },
+            Message {
+                role: std::borrow::Cow::Borrowed("tool"),
+                content: Some(std::borrow::Cow::Owned("編譯成功".into())),
+                tool_calls: None,
+                tool_call_id: Some("call_1".into()),
+                圖片: Vec::new(),
+                推理: None,
+            },
+            Message::起會("assistant", "完成了"),
+        ];
+        let 文 = 格式化輪次(&片段);
+        assert!(文.contains("【使用者】\n編譯看看"));
+        assert!(文.contains("【助手呼叫工具】bash"));
+        assert!(文.contains("【工具結果】\n編譯成功"));
+        assert!(文.contains("【助手】\n完成了"));
     }
 }

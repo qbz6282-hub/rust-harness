@@ -21,7 +21,8 @@
     "use_wsl": true,
     "wsl_distro": "Ubuntu-22.04"
   },
-  "context_mode": "model",
+  "context_mode": "vars",
+  "vars_keep_turns": 2,
   "deepseek": {
     "api_key": "",
     "base_url": "https://api.deepseek.com/v1",
@@ -32,6 +33,20 @@
   "evidence_path": "%USERPROFILE%/coding_tools_workspace",
   "persist_sessions": true,
   "providers": {
+    "coarena": {
+      "name": "Coarena",
+      "base_url": "https://coarena.ai/api/v1",
+      "api_key": "",
+      "model": "deepseek-v4-1-flash-1017",
+      "tools": "auto"
+    },
+    "deepseek": {
+      "name": "DeepSeek",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "",
+      "model": "deepseek-flash",
+      "tools": "on"
+    },
     "groq": {
       "api_key": "",
       "base_url": "https://api.groq.com/openai/v1",

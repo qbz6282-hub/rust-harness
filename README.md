@@ -68,7 +68,7 @@
 
 ## 核心特性
 
-- **後端分兩類**：`deepseek`、`coarena` 是為本專案調過的專屬後端（下拉選單標為「推薦」）；其餘全部走通用後端，只要在 `config.json` 的 `providers` 填 `base_url` + `api_key` + `model`，OpenRouter、Ollama、LM Studio、Groq、Together… 都是同一條路
+- **所有後端都是通用後端**：只要在 `config.json` 的 `providers` 填 `base_url` + `api_key` + `model`，OpenRouter、Ollama、LM Studio、Groq、Together、DeepSeek、Coarena… 全部走同一條 OpenAI 相容路徑（DeepSeek 官方會自動多帶兩個服務端工具與日期提醒）
 - **多模態**：Ctrl+V 直接貼上截圖、拖放圖片、系統原生選檔，圖片以 OpenAI 多模態格式送出
 - **七大原子工具**：`bash`、`read_file`、`write_file`、`edit_file`、`update_memory`、`web_search`、`fetch_url`，模型可自主呼叫並依錯誤回饋進行多輪自我修正（上限 6 步）
 - **流式輸出**：模型邊生成邊顯示；運行中可隨時按「機關停擺」停止並保留已生成的部分
@@ -84,6 +84,7 @@
 - **MCP 客戶端**：讀 `config.json` 的 `mcp_servers` 啟動任意 MCP 伺服器（stdio 傳輸），工具自動以 `mcp__<伺服器>__<工具>` 併入清單；自製約 350 行、不依賴官方 SDK，二進位幾乎不增體積
 - **精確編輯**：`edit_file` 用 `old_string` / `new_string` 取代片段，改大檔案不必重寫整份，省 token 且不易改壞未動到的部分
 - **上下文裁剪**：送出前估算字元量，超出 `context_budget_chars` 就從最舊的「整輪對話」開始丟，避免長對話爆窗（不會拆散 `tool_calls` 與其 `tool` 回覆）
+- **歷史變數模式**（`context_mode = "vars"`）：舊輪次打包成具名變數，模型只看名稱＋摘要，需要時用 `read_var`／`search_vars` 展開，可用 `rename_var`／`pin_var`／`name_turn` 管理；GUI「變數」視窗可改名與釘選
 - **工具輸出截斷**：單次工具結果超過 `tool_output_chars` 就保留頭 2/3、尾 1/3，防止 `cargo build` 之類的長輸出撐爆上下文
 - **MCP 熱載入**：改 `config.json` 的 `mcp_servers` 後，GUI 會關掉舊伺服器、依新設定重啟並更新工具清單，不用重開程式
 - **四種執行環境**：WSL+Podman、Windows+Podman、WSL 無容器、Windows 無容器（Git Bash），可在介面一鍵切換，工具描述會同步反映當前環境；四種差異收斂在 `執行環境` trait，加第五種不用改動執行流程
@@ -261,14 +262,13 @@ podman\podman.exe machine rm -f podman-machine-default
 
 複製 `config.example.json` 為 `config.json` 後填入金鑰。`config.json` 已被 `.gitignore` 排除，不會進版控。
 
-### 兩種後端
+### 後端：全部走通用後端
 
-| 類別   | 有哪些                  | 說明                                                                                             |
-| ---- | -------------------- | ---------------------------------------------------------------------------------------------- |
-| 專屬後端 | `deepseek`、`coarena` | 端點與預設模型都寫死了，選了就能用；DeepSeek 還多兩個服務端工具（`deepseek_web_search`、`deepseek_read_url`）。GUI 下拉選單標為「推薦」 |
-| 通用後端 | `providers` 裡的任何一個   | 只要 `base_url` + `model`（本機服務可不填 `api_key`）。OpenRouter、Ollama、LM Studio、Groq、Together 都走這條      |
+現在沒有專屬後端了：**`providers` 裡的每一個供應商都是同一種通用後端**，只要 `base_url` + `model`（本機服務可不填 `api_key`）。OpenRouter、Ollama、LM Studio、Groq、Together、DeepSeek、Coarena 全部一樣；GUI 的下拉選單就是 `providers` 清單。
 
-通用供應商範例：
+DeepSeek 官方（供應商鍵 `deepseek` 或端點含 `api.deepseek.com`）會自動套用專屬行為：`thinking: {type}` 思考參數、每次請求注入當天日期 `latest_reminder`、以及 `deepseek_web_search`／`deepseek_read_url` 兩個服務端工具。
+
+供應商範例：
 
 ```json
 "providers": {
@@ -297,7 +297,7 @@ podman\podman.exe machine rm -f podman-machine-default
 > `"backend": "generic:ollama"` 並移除 `generic_provider`。GUI 或 CLI 切換後端時也會直接  
 > 寫入這個欄位，下次啟動沿用。
 
-> **從舊版升級**：早期 `openrouter`／`ollama`／`lmstudio` 是獨立後端，各自有頂層設定節點。現在啟動時會自動把它們搬進 `providers`（`host` 會補上 `/v1` 變成 `base_url`），並把 `backend` 改成 `generic`，金鑰與模型都保留。指令 `後端 ollama` 也還能用，會自動指定供應商。
+> **從舊版升級**：早期 `openrouter`／`ollama`／`lmstudio`／`deepseek`／`coarena` 是獨立後端，各自有頂層設定節點。現在啟動時會自動把它們搬進 `providers`（`host` 會補上 `/v1` 變成 `base_url`），並把 `backend` 改成 `generic:<供應商>`，金鑰與模型都保留。指令 `後端 ollama`、`後端 deepseek`、`後端 coarena` 也還能用，會自動指定供應商。
 >
 > 代價：Ollama 的原生 `/api/chat` 不再使用（含 `images` 欄位與 `tool_name` 回覆格式），一律走 `/v1` 相容介面。多模態仍可用，只是改用標準的 `image_url`。
 
@@ -492,6 +492,31 @@ GUI 的設定列有「教學」下拉，切換後**下一個請求就生效**（
 
 > 圖片不會寫進檔案（一張截圖的 base64 就上 MB），跟 `sessions.json` 的處理一致——重新載入後圖片消失，文字脈絡還在。
 
+### 歷史變數模式（`context_mode = "vars"`）
+
+不想把整份歷史每輪重送時，可以改成「歷史變數」模式：
+
+```json
+"context_mode": "vars",
+"vars_keep_turns": 2
+```
+
+- 每一輪對話（使用者＋助手＋工具呼叫與結果）結束後，會被打包成一個**具名變數**（名稱、一行摘要、字數）
+- 送給模型時只保留最近 `vars_keep_turns`（預設 2）輪完整訊息，舊輪次只以「名稱＋摘要＋字數」出現在系統提示詞的【歷史變數】表
+- 模型需要細節時自己呼叫工具展開，不必一次塞滿上下文
+
+| 工具 | 作用 |
+|---|---|
+| `read_var(name)` | 展開某個變數的完整內容（上限 12,000 字） |
+| `search_vars(keyword)` | 名稱看不出內容時，用關鍵字搜尋名稱／摘要／內容，回傳前 5 筆與片段 |
+| `rename_var(old_name, new_name)` | 改名（中英文、數字、底線、連字號；撞名自動加 `_2`、`_3`） |
+| `pin_var(name, pinned)` | 釘選／取消釘選；釘選的變數內容會一直附在系統提示詞（上限約 6,000 字） |
+| `name_turn(name, summary)` | 模型在回答前替「本輪」命名與寫摘要；不呼叫就自動命名成 `設{序}處地_{主題}` |
+
+- 使用者可在 GUI 工具列的「**變數**」視窗查看清單、改名、勾選釘選
+- 清空對話、切換後端時會一併清空變數；變數會存進 `sessions.json`（`persist_sessions = true` 時）
+- 需要「模型自己改整份對話檔」的舊行為時，把 `context_mode` 改回 `"model"`
+
 ### 談資落地成檔案
 
 談資除了注入系統提示詞，也會同步寫成檔案，模型可以直接讀：
@@ -655,7 +680,7 @@ arduino-cli core list
 
 | 指令 | 說明 |
 |---|---|
-| `後端 <名稱>` | 切換後端（`deepseek`／`coarena`／`generic`；舊的 `ollama`、`openrouter`、`lmstudio` 仍可用，會自動轉成對應供應商） |
+| `後端 <名稱>` | 切換供應商（`generic:<供應商>`；`deepseek`、`coarena`、`ollama`、`openrouter`、`lmstudio` 等舊名會自動對應到 `providers` 的鍵） |
 | `供應商 <名稱>` | 切換通用供應商 |
 | `模型 <名稱>` | 覆寫模型 |
 | `工具 on\|off\|auto` | 工具策略 |

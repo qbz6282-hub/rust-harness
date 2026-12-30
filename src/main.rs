@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::error::Error;
 use std::io::Write;
 
-use crate::adapter::{建立適配器, 後端種類, 後端適配器, 工具策略};
+use crate::adapter::{建立適配器, 後端適配器, 工具策略};
 
 // 定義專用的 Result 型別，以兼容 tokio 的非同步錯誤
 pub(crate) type 結局<T> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -217,12 +217,11 @@ pub(crate) fn 證據路徑() -> String {
     adapter::證據路徑現值()
 }
 
-/// 回傳（後端種類, 通用供應商）。
+/// 回傳目前選用的供應商鍵（providers 的 key）。
 ///
 /// 優先順序：命令列第一個位置參數 > AI_BACKEND > config.json 的 backend > 預設 generic。
-/// `backend` 的新格式是 `deepseek`｜`coarena`｜`generic:<供應商>`；
-/// 舊的 `generic` + `generic_provider` 在啟動時已被 遷移舊後端 併成 `generic:<供應商>`。
-pub(crate) fn 讀取後端選擇() -> (後端種類, String) {
+/// `backend` 格式是 `generic:<供應商>`；舊的 `deepseek`、`ollama` 等只是別名，解析時自動對應。
+pub(crate) fn 讀取後端選擇() -> String {
     // 只取「非旗標」的第一個位置參數；--cli、--help 這類開頭 -- 的一律略過，
     // 否則 GUI 模式或帶旗標啟動時會把旗標誤認成後端名稱。
     let 指定 = std::env::args()
@@ -231,26 +230,18 @@ pub(crate) fn 讀取後端選擇() -> (後端種類, String) {
         .unwrap_or_else(|| adapter::設定值("", "backend", "AI_BACKEND", "generic"));
 
     match adapter::解析後端設定(&指定) {
-        Some((種類, 供應商)) => {
-            if 種類 == 後端種類::通用 && 供應商.is_empty() {
+        Some(供應商) => {
+            if 供應商.is_empty() {
                 // 只寫了 generic：沿用 config 裡上次選的供應商
                 let 上次 = adapter::設定值("", "backend", "AI_BACKEND", "");
-                let 上次供應商 = 上次
-                    .strip_prefix("generic:")
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default();
-                (種類, 上次供應商)
+                adapter::解析後端設定(&上次).unwrap_or_default()
             } else {
-                (種類, 供應商)
+                供應商
             }
         }
         None => {
-            eprintln!(
-                "未知後端 '{}'，可用：{}；已改用 generic",
-                指定,
-                後端種類::選單()
-            );
-            (後端種類::通用, String::new())
+            eprintln!("未知後端 '{}'，可用：{}；已改用 generic", 指定, adapter::後端選單());
+            String::new()
         }
     }
 }
@@ -431,9 +422,9 @@ async fn 命令列模式() -> 結局<()> {
     let mut 上下文: Vec<Message<'static>> = vec![Message::起會("system", adapter::自我驗證提示)];
     // 「圖 <路徑>」先存起來，下一則訊息一起送出
     let mut 待送圖片: Vec<String> = Vec::new();
-    let (初始種類, 初始供應商) = 讀取後端選擇();
+    let 初始供應商 = 讀取後端選擇();
     let mut 目前供應商 = 初始供應商.clone();
-    let mut 適配器 = 建立適配器(初始種類, &初始供應商)?;
+    let mut 適配器 = 建立適配器(&初始供應商)?;
     // 不在啟動時喚醒本機引擎：等使用者用「供應商 <名稱>」/「後端 <名稱>」切換，
     // 或第一次送出訊息時（見 adapter::寄柬）才啟動。
     // auto 模式會向後端查一次模型能力（Ollama 用 /api/show）
@@ -455,7 +446,7 @@ async fn 命令列模式() -> 結局<()> {
     println!("=== 馭笈 · 多後端統一適配器 · 零拷貝沙箱代理 ===");
     印出後端資訊(&*適配器);
     println!("(輸入 '跑路' 或 '滾木' 離開程式)");
-    println!("指令: '後端 <{}>' · '供應商 <名稱>'（切換通用供應商）· '模型 <名稱>' · '工具 on|off|auto|重探' · '搜索 <關鍵字>' · '診斷' · '清空' · '後端' 查看現況", 後端種類::選單());
+    println!("指令: '後端 <{}>' · '供應商 <名稱>'（切換通用供應商）· '模型 <名稱>' · '工具 on|off|auto|重探' · '搜索 <關鍵字>' · '診斷' · '清空' · '後端' 查看現況", adapter::後端選單());
 
     loop {
 
@@ -519,10 +510,10 @@ async fn 命令列模式() -> 結局<()> {
             } else if !清單.iter().any(|s| s == 名) {
                 eprintln!("找不到供應商 '{}'；可用：{}", 名, 清單.join(" | "));
             } else {
-                match adapter::建立適配器(後端種類::通用, 名) {
+                match adapter::建立適配器(名) {
                     Ok(新) => {
                         目前供應商 = 名.to_string();
-                        adapter::設值("", "backend", &adapter::後端設定值(後端種類::通用, 名));
+                        adapter::設值("", "backend", &adapter::後端設定值(名));
                         適配器 = 新;
                         // 選到本機引擎（ling3.0-tiny）時才在背景喚醒它
                         if let Err(e) = adapter::確保本機引擎執行中(&*適配器).await {
@@ -538,20 +529,16 @@ async fn 命令列模式() -> 結局<()> {
         }
         if let Some(名) = 提示詞.strip_prefix("後端 ") {
             match adapter::解析後端設定(名) {
-                Some((種類, 供應商)) => {
-                    let 用供應商 = if 種類 == 後端種類::通用 {
-                        if 供應商.is_empty() {
-                            目前供應商.clone()
-                        } else {
-                            目前供應商 = 供應商.clone();
-                            供應商
-                        }
-                    } else {
+                Some(供應商) => {
+                    let 用供應商 = if 供應商.is_empty() {
                         目前供應商.clone()
+                    } else {
+                        目前供應商 = 供應商.clone();
+                        供應商
                     };
-                    match 建立適配器(種類, &用供應商) {
+                    match 建立適配器(&用供應商) {
                         Ok(新適配器) => {
-                            adapter::設值("", "backend", &adapter::後端設定值(種類, &用供應商));
+                            adapter::設值("", "backend", &adapter::後端設定值(&用供應商));
                             適配器 = 新適配器;
                             // 選到本機引擎（ling3.0-tiny）時才在背景喚醒它
                             if let Err(e) = adapter::確保本機引擎執行中(&*適配器).await {
@@ -563,7 +550,7 @@ async fn 命令列模式() -> 結局<()> {
                         Err(e) => eprintln!("[錯誤] {}", e),
                     }
                 }
-                None => eprintln!("可用後端：{}", 後端種類::選單()),
+                None => eprintln!("可用後端：{}", adapter::後端選單()),
             }
             continue;
         }
@@ -690,7 +677,8 @@ async fn 命令列模式() -> 結局<()> {
 
         // Agent 內部迴圈
 
-            let 利器 = adapter::建立工具清單(適配器.種類());
+            let mut 利器 = adapter::建立工具清單();
+            利器.extend(適配器.服務端工具());
             // 模型識別字由適配器決定；tools 一律先給，是否真的送出由傳輸層依工具策略把關
             const 最大工具步數: usize = 13;
             let mut 狀態追蹤 = adapter::狀態追蹤::default();
@@ -883,20 +871,43 @@ async fn 命令列模式() -> 結局<()> {
 
                         // 思考模式的思維鏈：先印思考，再印正式回答（可用「顯示思考」開關關掉）
                         // 串流時已經即時印過，不再重複
+                        let 有內容 = 模型訊息.content.as_deref().map(|c| !c.is_empty()).unwrap_or(false);
+                        let 有推理 = 模型訊息
+                            .推理
+                            .as_deref()
+                            .map(|t| !t.trim().is_empty())
+                            .unwrap_or(false);
+                        let 有工具呼叫 = 模型訊息
+                            .tool_calls
+                            .as_ref()
+                            .map(|g| !g.is_empty())
+                            .unwrap_or(false);
                         if 串流狀態 == 0 {
-                            if adapter::顯示思考()
-                                && let Some(推理) = 模型訊息.推理.as_deref().filter(|t| !t.trim().is_empty()) {
-                                    println!("[思考]\n{}", 推理.trim());
-                                }
-                            if let Some(內容) = &模型訊息.content {
-                                println!("模型:\n{}", 內容);
+                            if adapter::顯示思考() && 有推理 {
+                                println!("[思考]\n{}", 模型訊息.推理.as_deref().unwrap_or("").trim());
+                            }
+                            if 有內容 {
+                                println!("模型:\n{}", 模型訊息.content.as_deref().unwrap_or(""));
+                            } else {
+                                let 說明 = if 有推理 && !adapter::顯示思考() {
+                                    "[模型未回傳文字] 模型只輸出了思考內容（顯示思考目前關閉）"
+                                } else if 有推理 {
+                                    "[模型未回傳文字] 模型只輸出了思考內容、沒有正式回答"
+                                } else if 有工具呼叫 {
+                                    "[模型未回傳文字] 模型只回傳了工具呼叫，但工具未啟用"
+                                } else {
+                                    "[模型未回傳文字] 後端回傳了空內容（免費模型供應商暫時失敗或被限流很常見，可重試或換模型）"
+                                };
+                                println!("{}", 說明);
                             }
                         }
                         if 模型訊息.tool_calls.is_some() && !允許工具 {
                             println!("[提示] 工具呼叫已停用，忽略模型回傳的 tool_calls（純文字模式）");
                         }
 
-                        上下文.push(模型訊息.轉為永久所有權());
+                        if 有內容 || 有推理 || 有工具呼叫 {
+                            上下文.push(模型訊息.轉為永久所有權());
+                        }
                         break;
                     }
                     Err(e) => {
